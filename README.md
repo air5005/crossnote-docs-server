@@ -28,17 +28,28 @@ npm start -- /srv/docs --port 8080
 
 用浏览器打开 [http://127.0.0.1:8080](http://127.0.0.1:8080)。路径含空格时，用引号括起来。先用示例文档试跑，可以把上面命令中的文档路径替换为 `./examples`。
 
+## 通过 Linux 服务器 IP 访问
+
+先用 `ip -br address` 查看服务器网卡的 IP。下面用 `192.168.1.179` 举例，请换成服务器的实际 IP。
+
+```bash
+npm start -- /srv/docs --host 192.168.1.179 --port 8080
+```
+
+在同一局域网的电脑打开 `http://192.168.1.179:8080`。如果使用 NetBird 等 VPN，也可以将 `--host` 设为服务器的 VPN IP。需要监听所有 IPv4 网卡时用 `--host 0.0.0.0`，浏览器仍填写服务器实际 IP。如果启用了系统防火墙，允许可信来源访问指定的 TCP 端口。
+
 ## 验证 Markdown
 
 打开 `examples/Welcome.md`，查看标题目录和 Mermaid 图。在预览界面编辑并保存，然后用文本编辑器打开同一份 Markdown，确认修改已写回磁盘。
 
+运行 `npm test` 可以检查文件树、Markdown 保存转发、PDF 分段读取和服务器 IP 访问。测试使用本地模拟的 Crossnote 服务。实际渲染可用示例 Markdown 和目录中的 PDF、DOCX 在浏览器中检查。
+
 ## 部署范围
 
-服务面向本机使用，监听 `127.0.0.1`。直接使用原有目录和文件。PDF 和 DOCX 提供预览，Markdown 提供编辑。旧版 Word 文件可先转换为 `.docx` 或 PDF。
+默认监听 `127.0.0.1`。按需用 `--host` 向局域网或 VPN 开放。当前没有登录功能，能访问此端口的人可以查看文档和编辑 Markdown，请把端口限制在可信网络。PDF 和 DOCX 提供预览。旧版 Word 文件可先转换为 `.docx` 或 PDF。
 
 ## 上游项目
 
 - [Crossnote 0.9.44](https://github.com/shd101wyy/crossnote/tree/0.9.44) 提供 Markdown 预览、Mermaid 渲染和编辑。
 - [docx-preview](https://github.com/VolodymyrBaydalka/docxjs) 提供浏览器内 DOCX 预览。
-运行 `npm test` 可以检查文件树、Markdown 保存转发和 PDF 分段读取。测试使用本地模拟的 Crossnote 服务。实际渲染可用示例 Markdown 和目录中的 PDF、DOCX 在浏览器中检查。
 

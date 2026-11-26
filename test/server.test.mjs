@@ -1,16 +1,25 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
-import { createServer } from 'node:http';
+import { createServer, get as httpGet } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { createDocumentServer } from '../src/server.mjs';
+import { createDocumentServer, httpOrigin } from '../src/server.mjs';
 
-async function listen(server) {
-  server.listen(0, '127.0.0.1');
+async function listen(server, host = '127.0.0.1', accessAddress = host) {
+  server.listen(0, host);
   await once(server, 'listening');
-  return new URL(`http://127.0.0.1:${server.address().port}`);
+  return new URL(httpOrigin(accessAddress, server.address().port));
+}
+
+function getWithHost(url, host) {
+  return new Promise((resolve, reject) => {
+    httpGet(url, { headers: { Host: host } }, (response) => {
+      response.resume();
+      resolve(response.statusCode);
+    }).once('error', reject);
+  });
 }
 
 test('serves mixed documents and bridges the native Crossnote preview and editor', async (t) => {
@@ -86,4 +95,49 @@ test('serves mixed documents and bridges the native Crossnote preview and editor
   assert.equal(word.status, 200);
   assert.match(word.headers.get('content-type'), /wordprocessingml/);
   assert.equal(await word.text(), 'Word fixture');
+
+  const address = Object.values(os.networkInterfaces()).flat()
+    .find((item) => item?.family === 'IPv4' && !item.internal)?.address;
+  await t.test('reads and saves through an IPv4 interface', { skip: !address }, async (subtest) => {
+    for (const host of [address, '0.0.0.0']) {
+      const lan = createDocumentServer({ root, upstream: upstreamURL, vendors: new Map() });
+      subtest.after(() => { lan.close(); lan.closeAllConnections(); });
+      const lanURL = await listen(lan, host, address);
+      const treeURL = new URL('/api/tree', lanURL);
+      const response = await fetch(treeURL);
+      assert.equal(response.status, 200);
+      assert.equal((await response.json()).entries[0].name, '子目录');
+
+      const saveURL = new URL(`/api/markdown?${new URLSearchParams({ path: notePath })}`, lanURL);
+      const send = (origin) => fetch(saveURL, {
+        method: 'POST',
+        headers: { Origin: origin, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ command: 'updateMarkdown', text: `# 网卡 ${host}` }),
+      });
+      assert.equal((await send(lanURL.origin)).status, 200);
+      assert.equal(await readFile(markdown, 'utf8'), `# 网卡 ${host}`);
+      assert.equal((await send('https://example.com')).status, 403);
+      assert.equal(await getWithHost(treeURL, `example.com:${lanURL.port}`), 403);
+    }
+  });
+
+  await t.test('accepts IPv6 and mapped IPv4 on a dual-stack listener', async (subtest) => {
+    const dual = createDocumentServer({ root, upstream: upstreamURL, vendors: new Map() });
+    subtest.after(() => { dual.close(); dual.closeAllConnections(); });
+    let ipv6;
+    try {
+      ipv6 = await listen(dual, '::', '::1');
+    } catch (error) {
+      if (error.code !== 'EAFNOSUPPORT' && error.code !== 'EADDRNOTAVAIL') throw error;
+      subtest.skip('IPv6 is unavailable');
+      return;
+    }
+    assert.equal((await fetch(new URL('/api/tree', ipv6))).status, 200);
+    const ipv4 = new URL(httpOrigin('127.0.0.1', dual.address().port));
+    const fromIPv4 = await fetch(new URL('/api/tree', ipv4)).catch((error) => {
+      if (error.cause?.code !== 'ECONNREFUSED') throw error;
+      return null;
+    });
+    if (fromIPv4) assert.equal(fromIPv4.status, 200);
+  });
 });

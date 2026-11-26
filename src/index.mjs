@@ -1,10 +1,11 @@
 import { once } from 'node:events';
 import { realpath, stat } from 'node:fs/promises';
 import { createRequire } from 'node:module';
+import { isIP } from 'node:net';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { launchCrossnote } from './crossnote.mjs';
-import { createDocumentServer } from './server.mjs';
+import { createDocumentServer, httpOrigin } from './server.mjs';
 
 const require = createRequire(import.meta.url);
 
@@ -12,15 +13,18 @@ async function main() {
   const { positionals, values } = parseArgs({
     allowPositionals: true,
     options: {
+      host: { type: 'string', default: '127.0.0.1' },
       port: { type: 'string', default: '8080' },
       help: { type: 'boolean', short: 'h' },
     },
   });
   if (values.help || positionals.length !== 1) {
-    console.log('用法：npm start -- <文档目录> [--port 8080]');
+    console.log('用法：npm start -- <文档目录> [--host 127.0.0.1] [--port 8080]');
     if (!values.help) process.exitCode = 1;
     return;
   }
+  const host = values.host;
+  if (!isIP(host) || host.includes('%')) throw new Error('--host 需要 IPv4 或 IPv6 地址（例如 192.168.1.179 或 0.0.0.0）');
   const port = Number(values.port);
   if (!/^\d+$/.test(values.port) || port > 65535) throw new Error('端口必须在 0 到 65535 之间');
   const root = await realpath(path.resolve(positionals[0]));
@@ -46,9 +50,14 @@ async function main() {
       server.close();
       server.closeAllConnections();
     });
-    server.listen(port, '127.0.0.1');
+    server.listen(port, host);
     await once(server, 'listening');
-    console.log(`浏览文档：http://127.0.0.1:${server.address().port}`);
+    const address = server.address();
+    if (address.address === '0.0.0.0' || address.address === '::') {
+      console.log(`监听 ${httpOrigin(address.address, address.port)}，请用服务器的实际 IP 访问。`);
+    } else {
+      console.log(`浏览文档：${httpOrigin(address.address, address.port)}`);
+    }
     console.log(`文档目录：${root}`);
   } catch (error) {
     stop();

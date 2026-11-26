@@ -18,6 +18,27 @@ const docxPolicy = [
   'img-src blob: data:', 'font-src blob: data:', "base-uri 'none'", "form-action 'none'",
 ].join('; ');
 
+export function httpOrigin(address, port) {
+  const host = address.includes(':') ? `[${address}]` : address;
+  return new URL(`http://${host}:${port}`).origin;
+}
+
+function requestOrigin(request) {
+  const { localAddress, localPort } = request.socket;
+  const host = request.headers.host?.toLowerCase();
+  const address = localAddress.replace(/^::ffff:(?=\d+\.)/i, '');
+  const origins = [httpOrigin(address, localPort)];
+  if (address !== localAddress) origins.push(httpOrigin(localAddress, localPort));
+  if (address.startsWith('127.') || address === '::1') {
+    origins.push(httpOrigin('localhost', localPort));
+  }
+  for (const origin of origins) {
+    const authority = new URL(origin).host;
+    if (host === authority || (localPort === 80 && host === `${authority}:80`)) return origin;
+  }
+  throw new HttpError(403, '请用服务器的监听 IP 和端口访问');
+}
+
 function respondJSON(response, status, body) {
   response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify(body));
 }
@@ -87,15 +108,13 @@ export function createDocumentServer({ root, upstream, vendors }) {
     response.setHeader('X-Content-Type-Options', 'nosniff');
     response.setHeader('Referrer-Policy', 'same-origin');
     try {
-      const port = server.address().port;
-      const hosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
-      if (!hosts.has(request.headers.host)) throw new HttpError(403, '此服务仅接受本机请求');
+      const expectedOrigin = requestOrigin(request);
       const origin = request.headers.origin;
-      if ((origin && origin !== `http://${request.headers.host}`) || (request.method === 'POST' && !origin)) {
+      if ((origin && origin !== expectedOrigin) || (request.method === 'POST' && !origin)) {
         throw new HttpError(403, '请求来源无效');
       }
-      const url = new URL(request.url, `http://${request.headers.host}`);
-      if (url.host !== request.headers.host) throw new HttpError(400, '请求地址无效');
+      const url = new URL(request.url, expectedOrigin);
+      if (url.origin !== expectedOrigin) throw new HttpError(400, '请求地址无效');
       const { pathname } = url;
       const relativePath = url.searchParams.get('path');
       const get = request.method === 'GET';
