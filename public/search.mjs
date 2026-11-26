@@ -91,7 +91,7 @@ function updateSearch() {
   results.setAttribute('aria-busy', 'true');
   const controller = new AbortController();
   pending = controller;
-  timer = setTimeout(() => { void search(query, controller); }, 150);
+  timer = setTimeout(() => { void search(query, controller); }, 100);
 }
 
 function choose(index) {

@@ -1,5 +1,5 @@
 import { createReadStream } from 'node:fs';
-import { opendir, readdir, realpath, stat } from 'node:fs/promises';
+import { readdir, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 
@@ -8,6 +8,8 @@ const types = new Map([
   ['.pdf', 'pdf'], ['.docx', 'docx'],
 ]);
 const searchLimit = 100;
+const searchScanConcurrency = 16;
+const searchOrder = new Intl.Collator('zh-CN', { numeric: true });
 
 export const pdfType = 'application/pdf';
 export const docxType = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
@@ -92,51 +94,79 @@ function searchText(value) {
   return value.normalize('NFC').toLowerCase();
 }
 
-export async function searchDocuments(root, query, signal) {
-  const terms = searchText(query.trim().replaceAll('\\', '/')).split(/\s+/u).filter(Boolean);
-  if (!terms.length) return { entries: [], hasMore: false };
+async function scanDocuments(root) {
+  const directories = [{ absolute: root, relative: '' }];
+  const documents = [];
+  while (directories.length) {
+    const batch = directories.splice(-searchScanConcurrency);
+    await Promise.all(batch.map(async ({ absolute, relative }) => {
+      try {
+        // A directory found by readdir may have been replaced by a link
+        // while it was queued. Only scan it at its original physical path.
+        const resolved = await realpath(absolute);
+        if (!isInside(root, resolved) || path.relative(absolute, resolved)) return;
+        const entries = await readdir(absolute, { withFileTypes: true });
+        for (const entry of entries) {
+          const type = visibleEntryType(entry);
+          if (!type || /[\\:\x00-\x1f]/.test(entry.name)) continue;
+          const item = documentEntry(entry.name, type, relative, absolute);
+          if (type === 'directory') {
+            directories.push({ absolute: path.join(absolute, entry.name), relative: item.path });
+          } else {
+            documents.push({ item, name: searchText(item.name), pathname: searchText(item.path) });
+          }
+        }
+      } catch (error) {
+        const unavailable = ['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'ELOOP'].includes(error.code);
+        if (!relative || !unavailable) throw error;
+      }
+    }));
+  }
+  documents.sort((a, b) => searchOrder.compare(a.item.path, b.item.path));
+  return documents;
+}
 
-  const directories = [''];
+function matchDocuments(documents, terms) {
   const nameMatches = [];
   const pathMatches = [];
-  let hasMore = false;
-  while (directories.length && !signal.aborted && !hasMore) {
-    const relativePath = directories.pop();
-    try {
-      const directory = await resolveDocument(root, relativePath);
-      if (!directory.info.isDirectory()) continue;
-      for await (const entry of await opendir(directory.absolutePath)) {
-        if (signal.aborted) break;
-        const type = visibleEntryType(entry);
-        if (!type) continue;
-        const item = documentEntry(entry.name, type, relativePath, directory.absolutePath);
-        if (type === 'directory') {
-          directories.push(item.path);
-          continue;
-        }
-        const candidatePath = searchText(item.path);
-        if (!terms.every((term) => candidatePath.includes(term))) continue;
+  let totalMatches = 0;
+  for (const { item, name, pathname } of documents) {
+    if (!terms.every((term) => pathname.includes(term))) continue;
+    totalMatches++;
+    const matches = terms.every((term) => name.includes(term)) ? nameMatches : pathMatches;
+    if (matches.length < searchLimit) matches.push(item);
+    if (nameMatches.length === searchLimit && totalMatches > searchLimit) break;
+  }
+  return {
+    entries: nameMatches.concat(pathMatches.slice(0, searchLimit - nameMatches.length)),
+    hasMore: totalMatches > searchLimit,
+  };
+}
 
-        if (nameMatches.length + pathMatches.length === searchLimit) {
-          hasMore = true;
-          break;
-        }
+export function createSearchIndex(root, { maxAgeMs = 30_000 } = {}) {
+  let documents;
+  let refreshAfter = 0;
+  let pending;
 
-        const candidateName = searchText(item.name);
-        const matches = terms.every((term) => candidateName.includes(term)) ? nameMatches : pathMatches;
-        matches.push(item);
-      }
-    } catch (error) {
-      const unavailable = [403, 404].includes(error.status) ||
-        ['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM'].includes(error.code);
-      if (!relativePath || !unavailable) throw error;
-    }
+  function refresh() {
+    pending ??= scanDocuments(root).then((snapshot) => {
+      documents = snapshot;
+    }).finally(() => {
+      refreshAfter = Date.now() + maxAgeMs;
+      pending = undefined;
+    });
+    return pending;
   }
 
-  const byPath = (a, b) => a.path.localeCompare(b.path, 'zh-CN', { numeric: true });
-  nameMatches.sort(byPath);
-  pathMatches.sort(byPath);
-  return { entries: nameMatches.concat(pathMatches), hasMore };
+  async function search(query) {
+    const terms = searchText(query.trim().replaceAll('\\', '/')).split(/\s+/u).filter(Boolean);
+    if (!terms.length) return { entries: [], hasMore: false };
+    if (!documents) await refresh();
+    else if (Date.now() >= refreshAfter) void refresh().catch(() => {});
+    return matchDocuments(documents, terms);
+  }
+
+  return { refresh, search };
 }
 
 function byteRange(value, size) {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer, get as httpGet } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
@@ -186,6 +186,12 @@ test('searches unexpanded folders by filename and path with bounded results', as
     assert.equal(response.status, 200);
     return response.json();
   }
+  async function refreshSearch() {
+    const response = await fetch(new URL('/api/search/refresh', url), {
+      method: 'POST', headers: { Origin: url.origin },
+    });
+    assert.equal(response.status, 204);
+  }
 
   assert.deepEqual(await search('  '), { entries: [], hasMore: false });
   const matches = await search('设计');
@@ -199,6 +205,15 @@ test('searches unexpanded folders by filename and path with bounded results', as
   assert.equal(truncated.entries.length, 100);
   assert.equal(truncated.hasMore, true);
 
+  const oldNote = path.join(notes, 'Guide #1.PDF');
+  await rename(oldNote, path.join(notes, 'Updated handbook.PDF'));
+  await writeFile(path.join(notes, 'New note.md'), '# A new file');
+  assert.deepEqual((await search('guide')).entries.map(({ name }) => name), ['Guide #1.PDF']);
+  await refreshSearch();
+  assert.deepEqual(await search('guide'), { entries: [], hasMore: false });
+  assert.deepEqual((await search('handbook')).entries.map(({ name }) => name), ['Updated handbook.PDF']);
+  assert.deepEqual((await search('new note')).entries.map(({ name }) => name), ['New note.md']);
+
   await t.test('omits linked folders', async (subtest) => {
     try {
       await symlink(notes, path.join(root, 'shortcut'), process.platform === 'win32' ? 'junction' : 'dir');
@@ -207,7 +222,8 @@ test('searches unexpanded folders by filename and path with bounded results', as
       subtest.skip('symlink creation is unavailable');
       return;
     }
+    await refreshSearch();
     assert.deepEqual(await search('shortcut'), { entries: [], hasMore: false });
-    assert.deepEqual((await search('guide')).entries.map((entry) => entry.path), ['设计/归档/Guide #1.PDF']);
+    assert.deepEqual((await search('handbook')).entries.map((entry) => entry.path), ['设计/归档/Updated handbook.PDF']);
   });
 });

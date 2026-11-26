@@ -3,7 +3,7 @@ import { createServer, request as httpRequest } from 'node:http';
 import { buffer } from 'node:stream/consumers';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
-import { docxType, HttpError, listDirectory, pdfType, resolveDocument, searchDocuments, sendFile } from './files.mjs';
+import { createSearchIndex, docxType, HttpError, listDirectory, pdfType, resolveDocument, sendFile } from './files.mjs';
 
 const publicFiles = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
@@ -120,6 +120,8 @@ async function getFile(root, relativePath, expectedType) {
 }
 
 export function createDocumentServer({ root, upstream, vendors }) {
+  const searchIndex = createSearchIndex(root);
+  void searchIndex.refresh().catch((error) => console.error('文件索引初始化失败', error));
   const server = createServer(async (request, response) => {
     response.setHeader('X-Content-Type-Options', 'nosniff');
     response.setHeader('Referrer-Policy', 'same-origin');
@@ -141,10 +143,16 @@ export function createDocumentServer({ root, upstream, vendors }) {
         return;
       }
       if (get && pathname === '/api/search') {
-        const controller = new AbortController();
-        response.once('close', () => controller.abort());
-        const results = await searchDocuments(root, url.searchParams.get('q') ?? '', controller.signal);
-        if (!response.destroyed) respondJSON(response, 200, results);
+        const results = await searchIndex.search(url.searchParams.get('q') ?? '');
+        if (!response.destroyed) {
+          response.setHeader('Cache-Control', 'no-store');
+          respondJSON(response, 200, results);
+        }
+        return;
+      }
+      if (request.method === 'POST' && pathname === '/api/search/refresh') {
+        await searchIndex.refresh();
+        if (!response.destroyed) response.writeHead(204).end();
         return;
       }
       if (get && pathname === '/view/markdown') {

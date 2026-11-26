@@ -10,6 +10,8 @@ const documentLocation = document.querySelector('#document-location');
 const documentFormat = document.querySelector('#document-format');
 const documentHint = document.querySelector('#document-hint');
 const emptyView = document.querySelector('#empty-view');
+const recentList = document.querySelector('#recent-documents');
+const recentEmpty = document.querySelector('#recent-empty');
 const viewer = document.querySelector('#view');
 const formats = { markdown: 'Markdown', pdf: 'PDF', docx: 'Word' };
 const icons = { directory: '›', markdown: 'MD', pdf: 'PDF', docx: 'W' };
@@ -17,6 +19,8 @@ const extensions = new Map([
   ['md', 'markdown'], ['markdown', 'markdown'], ['mdx', 'markdown'],
   ['pdf', 'pdf'], ['docx', 'docx'],
 ]);
+const recentStorageKey = 'crossnote-docs-server.recent';
+const recentLimit = 8;
 const expandedFolders = new Set();
 const entriesByPath = new Map();
 const openViews = new Map();
@@ -25,6 +29,66 @@ let current;
 let treeRequest;
 let eventsConnected = false;
 let nextTabId = 0;
+let recentPaths = readRecentPaths();
+
+function recentEntry(path) {
+  if (typeof path !== 'string' || path.includes('\\')) return undefined;
+  const parts = path.split('/');
+  if (parts.some((part) => !part || part === '.' || part === '..')) return undefined;
+  const name = parts.at(-1);
+  const type = extensions.get(name.includes('.') ? name.split('.').at(-1).toLowerCase() : '');
+  return type ? { path, name, type, folder: parts.slice(0, -1).join('/') } : undefined;
+}
+
+function readRecentPaths() {
+  try {
+    const stored = JSON.parse(localStorage.getItem(recentStorageKey));
+    if (Array.isArray(stored)) return [...new Set(stored.filter(recentEntry))].slice(0, recentLimit);
+  } catch {
+    // Some browsers disable storage; keep the history for the current page.
+  }
+  return [];
+}
+
+function showRecentDocuments() {
+  const rows = recentPaths.map((path) => {
+    const entry = recentEntry(path);
+    const item = document.createElement('li');
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'recent-row';
+    button.title = path;
+    const icon = document.createElement('span');
+    icon.className = 'tree-icon';
+    icon.dataset.type = entry.type;
+    icon.textContent = icons[entry.type];
+    icon.setAttribute('aria-hidden', 'true');
+    const name = document.createElement('span');
+    name.className = 'file-name recent-name';
+    name.textContent = entry.name;
+    const folder = document.createElement('span');
+    folder.className = 'recent-path';
+    folder.textContent = entry.folder || '根目录';
+    button.append(icon, name, folder);
+    button.addEventListener('click', () => openDocument(entriesByPath.get(path) ?? entry));
+    item.append(button);
+    return item;
+  });
+  recentList.replaceChildren(...rows);
+  recentList.hidden = !rows.length;
+  recentEmpty.hidden = !!rows.length;
+}
+
+function rememberDocument(path) {
+  if (!recentEntry(path)) return;
+  recentPaths = [path, ...recentPaths.filter((item) => item !== path)].slice(0, recentLimit);
+  try {
+    localStorage.setItem(recentStorageKey, JSON.stringify(recentPaths));
+  } catch {
+    // The in-memory recent list remains available.
+  }
+  showRecentDocuments();
+}
 
 function setStatus(message, kind = '') {
   status.textContent = message;
@@ -239,6 +303,7 @@ function createTab(entry, id) {
 export function openDocument(entry) {
   if (!Object.hasOwn(formats, entry.type)) return;
   const existing = openViews.get(entry.path);
+  rememberDocument(entry.path);
   showFolders(false);
   if (existing) {
     selectView(existing, true);
@@ -441,6 +506,22 @@ window.addEventListener('message', (event) => {
     try { localLink(view, args[0].href); } catch { setViewStatus(view, '无法打开此链接。', 'error'); }
   } else if (current === view && command === '__serverAppShortcut' && args?.[0] === 'open-file-picker') {
     document.dispatchEvent(new CustomEvent('document-search-request'));
+  } else if (current === view && command === '__serverAppShortcut' && args?.[0] === 'close-tab') {
+    closeView(view);
+  }
+});
+
+window.addEventListener('keydown', (event) => {
+  if (!current || document.querySelector('#file-search').open || event.defaultPrevented || event.isComposing ||
+      event.ctrlKey || event.metaKey || event.shiftKey || !event.altKey || event.key.toLowerCase() !== 'w') return;
+  event.preventDefault();
+  if (!event.repeat) closeView(current);
+});
+
+window.addEventListener('storage', (event) => {
+  if (event.key === recentStorageKey || event.key === null) {
+    recentPaths = readRecentPaths();
+    showRecentDocuments();
   }
 });
 
@@ -471,7 +552,19 @@ events.onmessage = (event) => {
 
 toggleFolders.addEventListener('click', () => showFolders(!folders.classList.contains('is-open')));
 document.querySelector('#open-folders').addEventListener('click', () => showFolders(true));
-document.querySelector('#refresh-folders').addEventListener('click', refreshTree);
+document.querySelector('#refresh-folders').addEventListener('click', async (event) => {
+  const button = event.currentTarget;
+  button.disabled = true;
+  refreshTree();
+  try {
+    await checkResponse(await fetch('/api/search/refresh', { method: 'POST' }));
+    setStatus('文件索引已更新');
+  } catch (error) {
+    setStatus(`无法刷新文件索引：${error.message}`, 'error');
+  } finally {
+    button.disabled = false;
+  }
+});
 tree.addEventListener('keydown', (event) => {
   if (!event.target.matches('.tree-row')) return;
   if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
@@ -487,4 +580,5 @@ tree.addEventListener('keydown', (event) => {
   event.preventDefault();
 });
 
+showRecentDocuments();
 refreshTree();
