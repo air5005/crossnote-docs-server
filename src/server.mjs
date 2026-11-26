@@ -1,13 +1,15 @@
 import { stat } from 'node:fs/promises';
 import { createServer, request as httpRequest } from 'node:http';
+import { buffer } from 'node:stream/consumers';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
-import { docxType, HttpError, listDirectory, pdfType, resolveDocument, sendFile } from './files.mjs';
+import { docxType, HttpError, listDirectory, pdfType, resolveDocument, searchDocuments, sendFile } from './files.mjs';
 
 const publicFiles = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
   ['/index.html', ['index.html', 'text/html; charset=utf-8']],
   ['/app.mjs', ['app.mjs', 'text/javascript; charset=utf-8']],
+  ['/search.mjs', ['search.mjs', 'text/javascript; charset=utf-8']],
   ['/styles.css', ['styles.css', 'text/css; charset=utf-8']],
   ['/docx.html', ['docx.html', 'text/html; charset=utf-8']],
   ['/docx.js', ['docx.js', 'text/javascript; charset=utf-8']],
@@ -61,7 +63,12 @@ async function readJSON(request) {
   }
 }
 
-function proxy(request, response, upstream, pathname, body) {
+function enablePreviewEditor(html) {
+  return html.replace(/(<meta id="crossnote-data" data-config=")([^"]*)(")/,
+    (_, start, config, end) => start + config.replace(/([,{]&quot;enablePreviewZenMode&quot;:)true(?=[,}])/, '$1false') + end);
+}
+
+function proxy(request, response, upstream, pathname, { body, transformHTML } = {}) {
   const headers = { host: upstream.host };
   if (body !== undefined) {
     headers.origin = upstream.origin;
@@ -74,6 +81,15 @@ function proxy(request, response, upstream, pathname, body) {
       delete forwarded.connection;
       delete forwarded['keep-alive'];
       delete forwarded['transfer-encoding'];
+      if (transformHTML && incoming.statusCode === 200 && !forwarded['content-encoding'] &&
+          /^text\/html(?:;|$)/i.test(forwarded['content-type'] ?? '')) {
+        buffer(incoming).then((contents) => {
+          const html = transformHTML(contents.toString('utf8'));
+          forwarded['content-length'] = Buffer.byteLength(html);
+          response.writeHead(200, forwarded).end(html);
+        }).then(resolve, reject);
+        return;
+      }
       response.writeHead(incoming.statusCode ?? 502, forwarded);
       pipeline(incoming, response).then(resolve, reject);
     });
@@ -124,9 +140,18 @@ export function createDocumentServer({ root, upstream, vendors }) {
         respondJSON(response, 200, await listDirectory(root, relativePath ?? ''));
         return;
       }
+      if (get && pathname === '/api/search') {
+        const controller = new AbortController();
+        response.once('close', () => controller.abort());
+        const results = await searchDocuments(root, url.searchParams.get('q') ?? '', controller.signal);
+        if (!response.destroyed) respondJSON(response, 200, results);
+        return;
+      }
       if (get && pathname === '/view/markdown') {
         const file = await getFile(root, relativePath, 'markdown');
-        await proxy(request, response, upstream, `/preview?${new URLSearchParams({ file: file.absolutePath })}`);
+        await proxy(request, response, upstream, `/preview?${new URLSearchParams({ file: file.absolutePath })}`, {
+          transformHTML: enablePreviewEditor,
+        });
         return;
       }
       if (request.method === 'POST' && pathname === '/api/markdown') {
@@ -136,9 +161,10 @@ export function createDocumentServer({ root, upstream, vendors }) {
         if (input?.command === 'refreshPreview') args = [file.absolutePath];
         if (input?.command === 'updateMarkdown' && typeof input.text === 'string') args = [file.absolutePath, input.text];
         if (!args) throw new HttpError(400, 'Markdown 操作无效');
-        await proxy(request, response, upstream, '/api/command', JSON.stringify({
+        const body = JSON.stringify({
           command: input.command, args, file: file.absolutePath,
-        }));
+        });
+        await proxy(request, response, upstream, '/api/command', { body });
         return;
       }
       if (get && (pathname === '/api/events' || pathname.startsWith('/assets/'))) {

@@ -40,9 +40,11 @@ npm start -- /srv/docs --host 192.168.1.179 --port 8080
 
 ## 验证 Markdown
 
-打开 `examples/Welcome.md`，查看标题目录和 Mermaid 图。在预览界面编辑并保存，然后用文本编辑器打开同一份 Markdown，确认修改已写回磁盘。
+在顶部点击「查找文件」或按 `Ctrl+P`（macOS 为 `⌘P`）。按文件名或相对路径查找 Markdown、PDF 和 DOCX，未展开的子目录也会匹配。用方向键选择结果，按 Enter 打开。打开多个文件后，可以在顶部标签之间切换或通过 `×` 关闭。
 
-运行 `npm test` 可以检查文件树、Markdown 保存转发、PDF 分段读取和服务器 IP 访问。测试使用本地模拟的 Crossnote 服务。实际渲染可用示例 Markdown 和目录中的 PDF、DOCX 在浏览器中检查。
+打开 `examples/Welcome.md`，查看标题目录和 Mermaid 图。右键选择「编辑 Markdown」→「在预览中编辑」。保存后，用文本编辑器打开同一份 Markdown，确认修改已写回磁盘。
+
+运行 `npm test` 可以检查文件树、文件查找、Markdown 编辑桥接、PDF 分段读取和服务器 IP 访问。测试使用本地模拟的 Crossnote 服务。实际渲染可用示例 Markdown 和目录中的 PDF、DOCX 在浏览器中检查。
 
 ## 部署范围
 

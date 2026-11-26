@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer, get as httpGet } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
@@ -51,7 +51,9 @@ test('serves mixed documents and bridges the native Crossnote preview and editor
       response.writeHead(200, { 'Content-Type': 'text/event-stream' }).end('data: {"type":"updateHtml"}\n\n');
       return;
     }
-    response.writeHead(200, { 'Content-Type': 'text/html' }).end(url.searchParams.get('file'));
+    const config = '{&quot;enablePreviewZenMode&quot;:true}';
+    const html = `<meta id="crossnote-data" data-config="${config}"><p>${url.searchParams.get('file')} ${config}</p>`;
+    response.writeHead(200, { 'Content-Type': 'text/html', 'Content-Length': Buffer.byteLength(html) }).end(html);
   });
   t.after(() => { upstream.close(); upstream.closeAllConnections(); });
   const upstreamURL = await listen(upstream);
@@ -66,6 +68,15 @@ test('serves mixed documents and bridges the native Crossnote preview and editor
     method: 'POST', headers: { 'Content-Type': 'application/json', Origin: origin }, body: JSON.stringify(body),
   });
 
+  const home = await (await get('/')).text();
+  assert.match(home, /id="open-file-search"/);
+  assert.match(home, /id="document-tabs"/);
+  assert.match(home, /src="\/search\.mjs"/);
+  const searchModule = await get('/search.mjs');
+  assert.equal(searchModule.status, 200);
+  assert.match(searchModule.headers.get('content-type'), /^text\/javascript/);
+  await searchModule.body.cancel();
+
   const listing = await (await get('/api/tree')).json();
   assert.deepEqual(listing.entries.map(({ name, type }) => [name, type]), [
     ['子目录', 'directory'], ['guide.docx', 'docx'], ['guide.pdf', 'pdf'],
@@ -73,7 +84,12 @@ test('serves mixed documents and bridges the native Crossnote preview and editor
   const notePath = '子目录/报告 #1.md';
   const child = await (await get('/api/tree', '子目录')).json();
   assert.equal(child.entries[0].absolutePath, markdown);
-  assert.equal(await (await get('/view/markdown', notePath)).text(), markdown);
+  const preview = await get('/view/markdown', notePath);
+  const html = await preview.text();
+  assert.equal(html,
+    '<meta id="crossnote-data" data-config="{&quot;enablePreviewZenMode&quot;:false}">' +
+    `<p>${markdown} {&quot;enablePreviewZenMode&quot;:true}</p>`);
+  assert.equal(Number(preview.headers.get('content-length')), Buffer.byteLength(html));
   assert.match(await (await get('/api/events')).text(), /updateHtml/);
 
   assert.equal((await post(notePath, { command: 'refreshPreview' })).status, 200);
@@ -139,5 +155,59 @@ test('serves mixed documents and bridges the native Crossnote preview and editor
       return null;
     });
     if (fromIPv4) assert.equal(fromIPv4.status, 200);
+  });
+});
+
+test('searches unexpanded folders by filename and path with bounded results', async (t) => {
+  const temp = await mkdtemp(path.join(os.tmpdir(), 'crossnote-search-'));
+  t.after(() => rm(temp, { recursive: true, force: true }));
+  const root = await realpath(temp);
+  const notes = path.join(root, '设计', '归档');
+  const hidden = path.join(root, '.hidden');
+  const packages = path.join(root, 'node_modules');
+  const batch = path.join(root, 'batch');
+  await Promise.all([notes, hidden, packages, batch].map((folder) => mkdir(folder, { recursive: true })));
+  await Promise.all([
+    writeFile(path.join(root, '设计概览.Markdown'), 'example'),
+    writeFile(path.join(notes, 'Guide #1.PDF'), 'PDF fixture'),
+    writeFile(path.join(notes, '设计方案.docx'), 'DOCX fixture'),
+    writeFile(path.join(notes, '设计报告.txt'), 'unsupported'),
+    writeFile(path.join(notes, '.设计草案.md'), 'hidden'),
+    writeFile(path.join(hidden, '设计草案.md'), 'hidden'),
+    writeFile(path.join(packages, '设计依赖.md'), 'package files'),
+    ...Array.from({ length: 101 }, (_, index) => writeFile(path.join(batch, `${index}.md`), 'example')),
+  ]);
+
+  const server = createDocumentServer({ root, upstream: new URL('http://127.0.0.1:1'), vendors: new Map() });
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  const url = await listen(server);
+  async function search(query) {
+    const response = await fetch(new URL(`/api/search?${new URLSearchParams({ q: query })}`, url));
+    assert.equal(response.status, 200);
+    return response.json();
+  }
+
+  assert.deepEqual(await search('  '), { entries: [], hasMore: false });
+  const matches = await search('设计');
+  assert.equal(matches.hasMore, false);
+  assert.deepEqual(matches.entries.map(({ path: relativePath, type }) => [relativePath, type]), [
+    ['设计/归档/设计方案.docx', 'docx'], ['设计概览.Markdown', 'markdown'], ['设计/归档/Guide #1.PDF', 'pdf'],
+  ]);
+  assert.equal(matches.entries[1].absolutePath, path.join(root, '设计概览.Markdown'));
+  assert.deepEqual((await search('归档\\GUIDE PDF')).entries.map((entry) => entry.path), ['设计/归档/Guide #1.PDF']);
+  const truncated = await search('batch');
+  assert.equal(truncated.entries.length, 100);
+  assert.equal(truncated.hasMore, true);
+
+  await t.test('omits linked folders', async (subtest) => {
+    try {
+      await symlink(notes, path.join(root, 'shortcut'), process.platform === 'win32' ? 'junction' : 'dir');
+    } catch (error) {
+      if (error.code !== 'EPERM' && error.code !== 'EACCES') throw error;
+      subtest.skip('symlink creation is unavailable');
+      return;
+    }
+    assert.deepEqual(await search('shortcut'), { entries: [], hasMore: false });
+    assert.deepEqual((await search('guide')).entries.map((entry) => entry.path), ['设计/归档/Guide #1.PDF']);
   });
 });

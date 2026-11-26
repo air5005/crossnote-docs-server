@@ -3,6 +3,7 @@ const treeMessage = document.querySelector('#tree-message');
 const status = document.querySelector('#status');
 const folders = document.querySelector('#folders');
 const toggleFolders = document.querySelector('#toggle-folders');
+const tabList = document.querySelector('#document-tabs');
 const documentBar = document.querySelector('#document-bar');
 const documentName = document.querySelector('#document-name');
 const documentLocation = document.querySelector('#document-location');
@@ -18,9 +19,12 @@ const extensions = new Map([
 ]);
 const expandedFolders = new Set();
 const entriesByPath = new Map();
+const openViews = new Map();
+const viewsByWindow = new Map();
 let current;
 let treeRequest;
 let eventsConnected = false;
+let nextTabId = 0;
 
 function setStatus(message, kind = '') {
   status.textContent = message;
@@ -28,7 +32,7 @@ function setStatus(message, kind = '') {
   status.title = message;
 }
 
-function showFolders(open) {
+export function showFolders(open) {
   folders.classList.toggle('is-open', open);
   toggleFolders.setAttribute('aria-expanded', String(open));
 }
@@ -139,18 +143,123 @@ function refreshTree() {
   void loadTree('', rootList, treeRequest.signal);
 }
 
-function openDocument(entry) {
-  if (!Object.hasOwn(formats, entry.type)) return;
-  if (current?.entry.path === entry.path) {
-    showFolders(false);
+function setViewStatus(view, message, kind = '') {
+  view.status = { message, kind };
+  if (current === view) setStatus(message, kind);
+}
+
+function selectView(view, focus = false) {
+  if (current && current !== view) {
+    current.pane.hidden = true;
+    current.pane.inert = true;
+    current.tab.classList.remove('is-active');
+    current.label.tabIndex = -1;
+    current.label.setAttribute('aria-selected', 'false');
+  }
+  current = view;
+  tabList.hidden = !view;
+  documentBar.hidden = !view;
+  emptyView.hidden = !!view;
+  for (const row of tree.querySelectorAll('.tree-row[aria-current]')) row.removeAttribute('aria-current');
+
+  if (!view) {
+    setStatus('');
+    if (focus) tree.querySelector('button')?.focus();
     return;
   }
-  current?.request.abort();
+
+  const { entry } = view;
+  view.pane.hidden = false;
+  view.pane.inert = false;
+  view.tab.classList.add('is-active');
+  view.label.tabIndex = 0;
+  view.label.setAttribute('aria-selected', 'true');
+  documentName.textContent = entry.name;
+  documentName.title = entry.name;
+  documentLocation.textContent = entry.path.substring(0, entry.path.lastIndexOf('/')) || '根目录';
+  documentFormat.textContent = formats[entry.type];
+  documentHint.hidden = entry.type !== 'markdown';
+  const row = [...tree.querySelectorAll('.tree-row')].find((button) => button.dataset.path === entry.path);
+  row?.setAttribute('aria-current', 'true');
+  setStatus(view.status.message, view.status.kind);
+  if (focus) view.label.focus({ preventScroll: true });
+  view.label.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  flushPreviewUpdate(view);
+}
+
+function closeView(view) {
+  if (hasUnsavedPreviewEdits(view) && !window.confirm('这个文件有未保存的编辑。关闭标签并放弃修改？')) return;
+  const ordered = [...openViews.values()];
+  const index = ordered.indexOf(view);
+  const next = ordered[index + 1] ?? ordered[index - 1];
+  const restoreFocus = view.tab.contains(document.activeElement);
+  view.request.abort();
+  view.editorObserver?.disconnect();
+  viewsByWindow.delete(view.frame.contentWindow);
+  openViews.delete(view.entry.path);
+  view.tab.remove();
+  view.pane.remove();
+  if (current === view) selectView(next, true);
+  else if (restoreFocus) current?.label.focus({ preventScroll: true });
+}
+
+function createTab(entry, id) {
+  const tab = document.createElement('div');
+  tab.className = 'document-tab';
+  tab.setAttribute('role', 'presentation');
+  const label = document.createElement('button');
+  label.type = 'button';
+  label.id = `tab-${id}`;
+  label.className = 'document-tab-label';
+  label.setAttribute('role', 'tab');
+  label.setAttribute('aria-selected', 'false');
+  label.setAttribute('aria-controls', `panel-${id}`);
+  label.title = entry.path;
+  label.tabIndex = -1;
+  const icon = document.createElement('span');
+  icon.className = 'tree-icon';
+  icon.dataset.type = entry.type;
+  icon.textContent = icons[entry.type];
+  icon.setAttribute('aria-hidden', 'true');
+  const name = document.createElement('span');
+  name.className = 'file-name';
+  name.textContent = entry.name;
+  label.append(icon, name);
+  const close = document.createElement('button');
+  close.type = 'button';
+  close.className = 'document-tab-close';
+  close.setAttribute('aria-label', `关闭 ${entry.name}`);
+  close.title = `关闭 ${entry.name}`;
+  close.tabIndex = -1;
+  close.textContent = '×';
+  tab.append(label, close);
+  return { tab, label, close };
+}
+
+export function openDocument(entry) {
+  if (!Object.hasOwn(formats, entry.type)) return;
+  const existing = openViews.get(entry.path);
+  showFolders(false);
+  if (existing) {
+    selectView(existing, true);
+    return;
+  }
+  const id = ++nextTabId;
+  const { tab, label, close } = createTab(entry, id);
+  const pane = document.createElement('div');
+  pane.id = `panel-${id}`;
+  pane.className = 'document-pane';
+  pane.setAttribute('role', 'tabpanel');
+  pane.setAttribute('aria-labelledby', label.id);
   const frame = document.createElement('iframe');
   frame.className = 'document-frame';
   frame.title = `${formats[entry.type]} · ${entry.name}`;
-  const view = { entry, frame, request: new AbortController(), absolutePath: entry.absolutePath };
-  current = view;
+  const view = {
+    entry, frame, pane, tab, label,
+    request: new AbortController(),
+    absolutePath: entry.absolutePath,
+    status: { message: '正在打开…', kind: '' },
+  };
 
   if (entry.type === 'docx') {
     frame.setAttribute('sandbox', 'allow-scripts');
@@ -158,25 +267,37 @@ function openDocument(entry) {
   } else {
     frame.src = urlFor(`/view/${entry.type}`, entry.path);
     frame.addEventListener('load', () => {
-      if (current === view && (entry.type === 'pdf' || !view.markdownReady)) setStatus('');
+      if (entry.type === 'pdf' || !view.markdownReady) setViewStatus(view, '');
     });
   }
 
-  setStatus('正在打开…');
-  documentName.textContent = entry.name;
-  documentName.title = entry.name;
-  documentLocation.textContent = entry.path.substring(0, entry.path.lastIndexOf('/')) || '根目录';
-  documentFormat.textContent = formats[entry.type];
-  documentHint.hidden = entry.type !== 'markdown';
-  documentBar.hidden = false;
-  emptyView.hidden = true;
-  viewer.replaceChildren(frame);
-  for (const row of tree.querySelectorAll('.tree-row[aria-current]')) row.removeAttribute('aria-current');
-  const row = [...tree.querySelectorAll('.tree-row')].find((button) => button.dataset.path === entry.path);
-  row?.setAttribute('aria-current', 'true');
-  showFolders(false);
-  documentName.focus({ preventScroll: true });
+  label.addEventListener('click', () => selectView(view));
+  close.addEventListener('click', () => closeView(view));
+  pane.append(frame);
+  tabList.append(tab);
+  viewer.append(pane);
+  openViews.set(entry.path, view);
+  viewsByWindow.set(frame.contentWindow, view);
+  selectView(view, true);
 }
+
+tabList.addEventListener('keydown', (event) => {
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  const ordered = [...openViews.values()];
+  const index = ordered.findIndex(({ label }) => label === event.target);
+  if (index < 0) return;
+  let next;
+  switch (event.key) {
+    case 'ArrowLeft': next = ordered[(index + ordered.length - 1) % ordered.length]; break;
+    case 'ArrowRight': next = ordered[(index + 1) % ordered.length]; break;
+    case 'Home': next = ordered[0]; break;
+    case 'End': next = ordered.at(-1); break;
+    case 'Delete': closeView(ordered[index]); break;
+    default: return;
+  }
+  event.preventDefault();
+  if (next) selectView(next, true);
+});
 
 async function postMarkdown(view, command, text) {
   try {
@@ -186,9 +307,9 @@ async function postMarkdown(view, command, text) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     }));
-    if (current === view) setStatus(command === 'updateMarkdown' ? '已保存到原文件' : '');
+    setViewStatus(view, command === 'updateMarkdown' ? '已保存到原文件' : '');
   } catch (error) {
-    if (current === view) setStatus(`${command === 'updateMarkdown' ? '保存失败' : '刷新失败'}。${error.message}`, 'error');
+    setViewStatus(view, `${command === 'updateMarkdown' ? '保存失败' : '刷新失败'}。${error.message}`, 'error');
   }
 }
 
@@ -196,12 +317,12 @@ async function sendDocx(view) {
   try {
     const response = await checkResponse(await fetch(urlFor('/api/document', view.entry.path), { signal: view.request.signal }));
     const bytes = await response.arrayBuffer();
-    if (current !== view) return;
+    if (view.request.signal.aborted) return;
     // A sandboxed iframe has an opaque origin. Send only to the verified frame.
     view.frame.contentWindow.postMessage({ type: 'docx-data', bytes }, '*', [bytes]);
   } catch (error) {
-    if (current !== view || view.request.signal.aborted) return;
-    setStatus(`无法读取 Word 文件。${error.message}`, 'error');
+    if (view.request.signal.aborted) return;
+    setViewStatus(view, `无法读取 Word 文件。${error.message}`, 'error');
     view.frame.contentWindow.postMessage({ type: 'docx-error' }, '*');
   }
 }
@@ -209,6 +330,31 @@ async function sendDocx(view) {
 function normalizedFilePath(file) {
   const normalized = file.replaceAll('\\', '/');
   return /^(?:[a-z]:\/|\/\/)/i.test(normalized) ? normalized.toLowerCase() : normalized;
+}
+
+function hasUnsavedPreviewEdits(view) {
+  if (view.entry.type !== 'markdown' || !view.frame.contentDocument?.querySelector('.markdown-editor')) return false;
+  const text = view.frame.contentWindow.editor?.getValue();
+  return typeof text === 'string' && text !== view.renderedMarkdown;
+}
+
+function flushPreviewUpdate(view) {
+  if (current !== view || !view.markdownReady || !view.pendingHtml) return;
+  const document = view.frame.contentDocument;
+  if (document?.querySelector('.markdown-editor')) {
+    // Replacing the preview HTML would remove the editor's mount point.
+    if (!view.editorObserver) {
+      view.editorObserver = new MutationObserver(() => flushPreviewUpdate(view));
+      view.editorObserver.observe(document.body, { childList: true, subtree: true });
+    }
+    return;
+  }
+  view.editorObserver?.disconnect();
+  view.editorObserver = undefined;
+  const update = view.pendingHtml;
+  view.pendingHtml = undefined;
+  view.renderedMarkdown = update.markdown;
+  view.frame.contentWindow.postMessage(update, location.origin);
 }
 
 function decodePath(pathname) {
@@ -268,16 +414,16 @@ function localLink(view, rawHref) {
 }
 
 window.addEventListener('message', (event) => {
-  const view = current;
-  if (!view || event.source !== view.frame.contentWindow || !event.data || typeof event.data !== 'object') return;
+  const view = viewsByWindow.get(event.source);
+  if (!view || !event.data || typeof event.data !== 'object') return;
   if (view.entry.type === 'docx' && event.origin === 'null') {
     if (event.data.type === 'docx-ready' && !view.docxStarted) {
       view.docxStarted = true;
       void sendDocx(view);
     } else if (event.data.type === 'docx-rendered') {
-      setStatus('');
-    } else if (event.data.type === 'docx-failed' && status.dataset.kind !== 'error') {
-      setStatus('Word 预览失败', 'error');
+      setViewStatus(view, '');
+    } else if (event.data.type === 'docx-failed' && view.status.kind !== 'error') {
+      setViewStatus(view, 'Word 预览失败', 'error');
     }
     return;
   }
@@ -286,35 +432,41 @@ window.addEventListener('message', (event) => {
   if (command === 'webviewFinishLoading') {
     if (!view.absolutePath && typeof args?.[0]?.uri === 'string') view.absolutePath = args[0].uri;
     view.markdownReady = true;
-    if (eventsConnected) void postMarkdown(view, 'refreshPreview');
+    if (view.pendingHtml) flushPreviewUpdate(view);
+    else if (eventsConnected) void postMarkdown(view, 'refreshPreview');
   } else if (command === 'updateMarkdown' && typeof args?.[1] === 'string') {
-    setStatus('正在保存…');
+    setViewStatus(view, '正在保存…');
     void postMarkdown(view, command, args[1]);
-  } else if (command === 'clickTagA' && typeof args?.[0]?.href === 'string') {
-    try { localLink(view, args[0].href); } catch { setStatus('无法打开此链接。', 'error'); }
-  } else if (command === '__serverAppShortcut' && args?.[0] === 'open-file-picker') {
-    showFolders(true);
-    tree.querySelector('[aria-current="true"], button')?.focus();
+  } else if (current === view && command === 'clickTagA' && typeof args?.[0]?.href === 'string') {
+    try { localLink(view, args[0].href); } catch { setViewStatus(view, '无法打开此链接。', 'error'); }
+  } else if (current === view && command === '__serverAppShortcut' && args?.[0] === 'open-file-picker') {
+    document.dispatchEvent(new CustomEvent('document-search-request'));
   }
 });
 
 const events = new EventSource('/api/events');
 events.onopen = () => {
   eventsConnected = true;
-  if (current?.markdownReady) void postMarkdown(current, 'refreshPreview');
+  for (const view of openViews.values()) {
+    if (view.markdownReady) void postMarkdown(view, 'refreshPreview');
+  }
 };
 events.onerror = () => {
   eventsConnected = false;
-  if (current?.entry.type === 'markdown') setStatus('正在重新连接 Markdown 预览…');
+  for (const view of openViews.values()) {
+    if (view.entry.type === 'markdown') setViewStatus(view, '正在重新连接 Markdown 预览…');
+  }
 };
 events.onmessage = (event) => {
-  const view = current;
-  if (!view?.absolutePath || view.entry.type !== 'markdown') return;
   let data;
   try { data = JSON.parse(event.data); } catch { return; }
   if (data?.type !== 'updateHtml' || typeof data.file !== 'string' || !data.payload) return;
-  if (normalizedFilePath(data.file) !== normalizedFilePath(view.absolutePath)) return;
-  view.frame.contentWindow.postMessage({ ...data.payload, command: 'updateHtml' }, location.origin);
+  const file = normalizedFilePath(data.file);
+  for (const view of openViews.values()) {
+    if (!view.absolutePath || normalizedFilePath(view.absolutePath) !== file) continue;
+    view.pendingHtml = { ...data.payload, command: 'updateHtml' };
+    flushPreviewUpdate(view);
+  }
 };
 
 toggleFolders.addEventListener('click', () => showFolders(!folders.classList.contains('is-open')));

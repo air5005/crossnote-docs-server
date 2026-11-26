@@ -5,13 +5,18 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Crossnote 文档库</title>
     <link rel="stylesheet" href="/styles.css">
-    <script type="module" src="/app.mjs"></script>
+    <script type="module" src="/search.mjs"></script>
   </head>
   <body>
     <header class="topbar">
       <button id="toggle-folders" class="toolbar-button mobile-toggle" type="button" aria-controls="folders" aria-expanded="false">目录</button>
       <span class="brand-mark" aria-hidden="true">C</span>
       <span class="brand">Crossnote 文档库</span>
+      <button id="open-file-search" class="search-trigger" type="button" aria-haspopup="dialog" aria-keyshortcuts="Control+P Meta+P">
+        <span class="search-icon" aria-hidden="true"></span>
+        <span>查找文件</span>
+        <kbd aria-hidden="true">Ctrl+P</kbd>
+      </button>
       <p id="status" class="status" role="status" aria-live="polite"></p>
     </header>
     <div class="workspace">
@@ -24,6 +29,7 @@
         <p id="tree-message" class="tree-message" role="status">正在读取目录…</p>
       </aside>
       <main id="reader" class="reader" aria-label="文档查看器">
+        <div id="document-tabs" class="document-tabs" role="tablist" aria-label="打开的文件" hidden></div>
         <section id="document-bar" class="document-bar" aria-label="当前文档" hidden>
           <div class="document-heading">
             <p id="document-location" class="document-location"></p>
@@ -38,10 +44,22 @@
             <div class="document-symbol" aria-hidden="true"><i></i><i></i><i></i></div>
             <h1>打开一份文档</h1>
             <p>从目录中选择 Markdown、PDF 或 Word 文档。</p>
+            <button id="open-empty-search" class="toolbar-button" type="button" aria-haspopup="dialog">查找文件</button>
             <button id="open-folders" class="toolbar-button mobile-toggle" type="button">浏览目录</button>
           </div>
         </section>
       </main>
     </div>
+    <dialog id="file-search" class="file-search" aria-labelledby="file-search-title">
+      <div class="search-heading">
+        <h2 id="file-search-title">查找文件</h2>
+        <button id="close-file-search" class="toolbar-button" type="button" aria-label="关闭查找">×</button>
+      </div>
+      <input id="file-search-input" class="search-input" type="search" role="combobox" aria-label="文件名或路径" aria-autocomplete="list" aria-expanded="false" aria-controls="file-search-results" placeholder="输入文件名或路径" autocomplete="off" spellcheck="false" autofocus>
+      <div class="search-body">
+        <ul id="file-search-results" class="search-results" role="listbox" aria-label="搜索结果" hidden></ul>
+        <p id="file-search-message" class="search-message" role="status">输入文件名或路径开始查找。</p>
+      </div>
+    </dialog>
   </body>
 </html>

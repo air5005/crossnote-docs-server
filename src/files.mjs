@@ -1,5 +1,5 @@
 import { createReadStream } from 'node:fs';
-import { readdir, realpath, stat } from 'node:fs/promises';
+import { opendir, readdir, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 
@@ -7,6 +7,7 @@ const types = new Map([
   ['.md', 'markdown'], ['.markdown', 'markdown'], ['.mdx', 'markdown'],
   ['.pdf', 'pdf'], ['.docx', 'docx'],
 ]);
+const searchLimit = 100;
 
 export const pdfType = 'application/pdf';
 export const docxType = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
@@ -41,6 +42,18 @@ export function documentType(name) {
   return types.get(path.extname(name).toLowerCase());
 }
 
+function visibleEntryType(entry) {
+  if (hidden(entry.name)) return;
+  if (entry.isDirectory()) return 'directory';
+  if (entry.isFile()) return documentType(entry.name);
+}
+
+function documentEntry(name, type, relativePath, directory) {
+  const item = { name, path: relativePath ? `${relativePath}/${name}` : name, type };
+  if (type === 'markdown') item.absolutePath = path.join(directory, name);
+  return item;
+}
+
 export async function resolveDocument(root, relativePath) {
   const parts = segments(relativePath);
   if (parts.some(hidden)) throw new HttpError(404, '文件不存在');
@@ -67,17 +80,63 @@ export async function listDirectory(root, relativePath) {
   if (!directory.info.isDirectory()) throw new HttpError(404, '目录不存在');
   const entries = (await readdir(directory.absolutePath, { withFileTypes: true }))
     .flatMap((entry) => {
-      if (hidden(entry.name)) return [];
-      const type = entry.isDirectory() ? 'directory' : entry.isFile() && documentType(entry.name);
-      if (!type) return [];
-      const relative = relativePath ? `${relativePath}/${entry.name}` : entry.name;
-      const item = { name: entry.name, path: relative, type };
-      if (type === 'markdown') item.absolutePath = path.join(directory.absolutePath, entry.name);
-      return [item];
+      const type = visibleEntryType(entry);
+      return type ? [documentEntry(entry.name, type, relativePath, directory.absolutePath)] : [];
     });
   entries.sort((a, b) => Number(b.type === 'directory') - Number(a.type === 'directory')
     || a.name.localeCompare(b.name, 'zh-CN', { numeric: true }));
   return { entries };
+}
+
+function searchText(value) {
+  return value.normalize('NFC').toLowerCase();
+}
+
+export async function searchDocuments(root, query, signal) {
+  const terms = searchText(query.trim().replaceAll('\\', '/')).split(/\s+/u).filter(Boolean);
+  if (!terms.length) return { entries: [], hasMore: false };
+
+  const directories = [''];
+  const nameMatches = [];
+  const pathMatches = [];
+  let hasMore = false;
+  while (directories.length && !signal.aborted && !hasMore) {
+    const relativePath = directories.pop();
+    try {
+      const directory = await resolveDocument(root, relativePath);
+      if (!directory.info.isDirectory()) continue;
+      for await (const entry of await opendir(directory.absolutePath)) {
+        if (signal.aborted) break;
+        const type = visibleEntryType(entry);
+        if (!type) continue;
+        const item = documentEntry(entry.name, type, relativePath, directory.absolutePath);
+        if (type === 'directory') {
+          directories.push(item.path);
+          continue;
+        }
+        const candidatePath = searchText(item.path);
+        if (!terms.every((term) => candidatePath.includes(term))) continue;
+
+        if (nameMatches.length + pathMatches.length === searchLimit) {
+          hasMore = true;
+          break;
+        }
+
+        const candidateName = searchText(item.name);
+        const matches = terms.every((term) => candidateName.includes(term)) ? nameMatches : pathMatches;
+        matches.push(item);
+      }
+    } catch (error) {
+      const unavailable = [403, 404].includes(error.status) ||
+        ['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM'].includes(error.code);
+      if (!relativePath || !unavailable) throw error;
+    }
+  }
+
+  const byPath = (a, b) => a.path.localeCompare(b.path, 'zh-CN', { numeric: true });
+  nameMatches.sort(byPath);
+  pathMatches.sort(byPath);
+  return { entries: nameMatches.concat(pathMatches), hasMore };
 }
 
 function byteRange(value, size) {
