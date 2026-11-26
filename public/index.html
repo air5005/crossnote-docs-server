@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Crossnote 文档库</title>
+    <link rel="stylesheet" href="/styles.css">
+    <script type="module" src="/app.mjs"></script>
+  </head>
+  <body>
+    <header class="topbar">
+      <button id="toggle-folders" class="toolbar-button mobile-toggle" type="button" aria-controls="folders" aria-expanded="false">目录</button>
+      <span class="brand-mark" aria-hidden="true">C</span>
+      <span class="brand">Crossnote 文档库</span>
+      <p id="status" class="status" role="status" aria-live="polite"></p>
+    </header>
+    <div class="workspace">
+      <aside id="folders" class="folders" aria-label="文档目录">
+        <div class="sidebar-heading">
+          <h2>文件</h2>
+          <button id="refresh-folders" class="toolbar-button" type="button" title="刷新文件列表">刷新</button>
+        </div>
+        <nav id="file-tree" aria-label="文件列表" aria-busy="true"></nav>
+        <p id="tree-message" class="tree-message" role="status">正在读取目录…</p>
+      </aside>
+      <main id="reader" class="reader" aria-label="文档查看器">
+        <section id="document-bar" class="document-bar" aria-label="当前文档" hidden>
+          <div class="document-heading">
+            <p id="document-location" class="document-location"></p>
+            <h1 id="document-name" class="document-name" tabindex="-1"></h1>
+          </div>
+          <span id="document-format" class="document-format"></span>
+          <span id="document-hint" class="document-hint" title="Edit Markdown → Open in Preview Editor">右键 → 编辑 Markdown → 在预览中编辑</span>
+        </section>
+        <div id="view" class="view"></div>
+        <section id="empty-view" class="empty-view">
+          <div class="empty-content">
+            <div class="document-symbol" aria-hidden="true"><i></i><i></i><i></i></div>
+            <h1>打开一份文档</h1>
+            <p>从目录中选择 Markdown、PDF 或 Word 文档。</p>
+            <button id="open-folders" class="toolbar-button mobile-toggle" type="button">浏览目录</button>
+          </div>
+        </section>
+      </main>
+    </div>
+  </body>
+</html>
