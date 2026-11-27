@@ -65,15 +65,15 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
-  release-1-0-2:
+  release-1-0-3:
     if: >-
       github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-      github.event.before == 'a907d366af89ae9640073e0f18791f3f000aa51c' &&
-      github.event.head_commit.message == 'Release v1.0.2'
+      github.event.before == '2aec4cc73be6070f16012f64ec94728a5400aa21' &&
+      github.event.head_commit.message == 'Release v1.0.3'
     needs: portable
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    concurrency: release-v1.0.2
+    concurrency: release-v1.0.3
     permissions:
       contents: write
     steps:
@@ -82,27 +82,36 @@ jobs:
           pattern: crossnote-docs-server-*-x64
           merge-multiple: true
           path: release-assets
-      - name: Publish v1.0.2 with both portable packages
+      - name: Publish v1.0.3 with both portable packages
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
+          tag=v1.0.3
+          version=${tag#v}
           windows=release-assets/crossnote-docs-server-windows-x64.zip
           linux=release-assets/crossnote-docs-server-linux-x64.tar.gz
-          test -s "$windows"
-          test -s "$linux"
+          unzip -p "$windows" crossnote-docs-server-windows-x64/package.json |
+            jq -e --arg version "$version" '.version == $version' >/dev/null
+          tar -xOzf "$linux" crossnote-docs-server-linux-x64/package.json |
+            jq -e --arg version "$version" '.version == $version' >/dev/null
           if ! gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
-              -f ref=refs/tags/v1.0.2 -f "sha=$GITHUB_SHA" >/dev/null; then
-            test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v1.0.2" --jq .object.sha)" = "$GITHUB_SHA"
+              -f "ref=refs/tags/$tag" -f "sha=$GITHUB_SHA" >/dev/null; then
+            test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq .object.sha)" = "$GITHUB_SHA"
           fi
-          gh release create v1.0.2 "$windows" "$linux" \
-            --repo "$GITHUB_REPOSITORY" --verify-tag --title 'Crossnote Docs Server v1.0.2' \
+          gh release create "$tag" "$windows" "$linux" \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --title "Crossnote Docs Server $tag" \
             --notes-file - <<'NOTES'
-          本次发布新增 Linux 后台服务管理和实时日志。
+          本版修复大目录监听中的重复扫描，并新增 JSONL 文件预览。
 
-          - `./crossnote.sh start --config ./config.yaml` 等待服务开始监听后返回终端。用 `status` 查看运行状态及日志路径，用 `stop` 停止服务。
-          - `./crossnote.sh reload` 先验证 YAML，再沿用原启动参数重启服务。
-          - `./crossnote.sh logs` 查看最近 100 行。`./crossnote.sh logs -f` 实时追踪，按 `Ctrl+C` 退出查看后服务继续运行。
-          - Windows 和 Linux x64 便携包都内置运行依赖。Windows 解压后可双击 `CrossnoteDocs.exe`。
+          - Linux 每个文档目录的轮询会等待上一轮扫描结束。批量文件变更时，仅对已有预览的 Markdown 进行自动渲染。日志会记录文档服务和 Crossnote 渲染进程的 PID。
+          - Linux 默认等待 Crossnote 初始化 120 秒。目录较大或磁盘较慢时，可通过 `CROSSNOTE_STARTUP_TIMEOUT_SECONDS` 调整等待时间。
+          - `.jsonl` 可在目录和搜索中打开，每页显示 100 行，可切换原文、格式化和自动换行。无效行单独标记。单文件预览上限为 16 MiB。
+
+          ### 下载与升级
+
+          - Windows x64 解压 ZIP 后双击 `CrossnoteDocs.exe`。
+          - Linux x64 升级时，先在旧目录执行 `./crossnote.sh stop`，将 `config.yaml` 复制到新目录。进入新目录后执行 `./crossnote.sh start --config ./config.yaml`。
+          - 两个便携包均已内置 Node.js 和运行依赖，解压后即可启动。
           NOTES
