@@ -107,6 +107,7 @@ async function build() {
   const requested = path.resolve(values.out ?? path.join(project, 'dist', name));
   const appFiles = ['src', 'public', 'examples', 'package.json', 'README.md', 'config.example.yaml'];
   if (windows) appFiles.push('windows');
+  else appFiles.push('crossnote.sh', path.join('scripts', 'linux-service.mjs'));
   const sourceDirectories = [dependencies, ...appFiles.map((entry) => path.join(project, entry))];
   function checkOutput(candidate) {
     if (within(candidate, project) || sourceDirectories.some((source) => within(source, candidate))) {
@@ -141,6 +142,7 @@ async function build() {
       const launcher = path.join(staging, 'start.sh');
       await copyFile(path.join(project, 'scripts', 'start-portable.sh'), launcher);
       await chmod(launcher, 0o755);
+      await chmod(path.join(staging, 'crossnote.sh'), 0o755);
     }
     await cp(dependencies, path.join(staging, 'node_modules'), {
       recursive: true,

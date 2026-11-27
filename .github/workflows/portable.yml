@@ -9,6 +9,7 @@ on:
       - package.json
       - package-lock.json
       - config.example.yaml
+      - crossnote.sh
       - examples/**
       - public/**
       - scripts/**
@@ -48,6 +49,9 @@ jobs:
       - run: npm test
       - run: npm run package:portable -- --out dist/${{ env.PACKAGE_NAME }}
       - run: node scripts/smoke-portable.mjs dist/${{ env.PACKAGE_NAME }}
+      - name: Test Linux service management
+        if: runner.os == 'Linux'
+        run: node scripts/smoke-linux-service.mjs dist/${{ env.PACKAGE_NAME }}
       - name: Create Windows archive
         if: runner.os == 'Windows'
         run: tar.exe -a -cf "dist/$($env:PACKAGE_NAME).zip" -C dist "$env:PACKAGE_NAME"

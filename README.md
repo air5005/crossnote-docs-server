@@ -57,6 +57,23 @@ npm start -- --config ./config.yaml
 
 YAML 中的相对路径以配置文件所在目录为基准。命令行的 `--host` 和 `--port` 覆盖 YAML 设置，命令行目录会追加到 YAML 列表中。只在本机试跑时，可以用 `npm start -- ./examples` 后打开 [http://127.0.0.1:8080](http://127.0.0.1:8080)。
 
+### Linux 后台服务和日志
+
+Linux 便携包解压后，可在普通用户权限下通过 `crossnote.sh` 管理后台服务。`start` 支持与前台相同的目录、`--config`、`--host` 和 `--port` 参数。
+
+```bash
+./crossnote.sh start --config ./config.yaml
+./crossnote.sh status
+./crossnote.sh logs
+./crossnote.sh logs -f
+./crossnote.sh reload
+./crossnote.sh stop
+```
+
+`start` 等待服务开始监听后返回终端。修改 YAML 后运行 `reload`，脚本会验证配置，再使用上次的启动参数重启服务。`logs` 显示最近的日志，`logs -f` 实时追踪。按 `Ctrl+C` 可退出实时查看，文档服务会继续运行。
+
+日志写入 `${XDG_STATE_HOME:-$HOME/.local/state}/crossnote-docs-server/` 下对应安装目录的 `service.log`，也可用 `CROSSNOTE_STATE_DIR` 指定私有状态目录。`./start.sh` 仍可用于临时前台运行。管理脚本使用 Linux 的 `flock` 命令（Fedora 的 util-linux 软件包提供）。
+
 ## 通过 Linux 服务器 IP 访问
 
 先用 `ip -br address` 查看服务器网卡的 IP。下面用 `192.168.1.179` 举例，请换成服务器的实际 IP。

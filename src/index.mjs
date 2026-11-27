@@ -16,6 +16,7 @@ async function main() {
       host: { type: 'string' },
       port: { type: 'string' },
       help: { type: 'boolean', short: 'h' },
+      'check-config': { type: 'boolean' },
     },
   });
   if (values.help || (!values.config && !positionals.length)) {
@@ -24,6 +25,7 @@ async function main() {
     return;
   }
   const { host, port, directories: roots } = await resolveSettings(values, positionals);
+  if (values['check-config']) return;
   const vendors = new Map([
     ['/vendor/jszip.js', require.resolve('jszip/dist/jszip.min.js')],
     ['/vendor/docx-preview.js', path.join(path.dirname(require.resolve('docx-preview')), 'docx-preview.js')],

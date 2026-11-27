@@ -1,0 +1,85 @@
+import assert from 'node:assert/strict';
+import { execFile, spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { promisify } from 'node:util';
+
+const directory = process.argv[2];
+if (!directory || process.platform !== 'linux') {
+  throw new Error('Usage on Linux: node scripts/smoke-linux-service.mjs <portable-directory>');
+}
+
+const service = path.resolve(directory, 'crossnote.sh');
+const temp = await mkdtemp(path.join(os.tmpdir(), 'crossnote-service-'));
+const first = path.join(temp, 'first docs');
+const second = path.join(temp, 'second docs');
+const config = path.join(temp, 'test config.yaml');
+const env = { ...process.env, CROSSNOTE_STATE_DIR: path.join(temp, 'state') };
+const run = promisify(execFile);
+let follower;
+let followClosed;
+
+function command(args, cwd = temp) {
+  return run(service, args, { cwd, env, timeout: 55_000 });
+}
+
+function address(output) {
+  return new URL(output.match(/http:\/\/127\.0\.0\.1:\d+/)?.[0]);
+}
+
+async function getFiles(url) {
+  const response = await fetch(new URL('/api/tree', url), { signal: AbortSignal.timeout(8000) });
+  assert.equal(response.status, 200);
+  return (await response.json()).entries.map(({ name }) => name);
+}
+
+async function configure(directory) {
+  // JSON object notation is valid YAML and keeps spaces in the relative directory.
+  await writeFile(config, JSON.stringify({ directories: [directory] }), 'utf8');
+}
+
+try {
+  await Promise.all([mkdir(first), mkdir(second)]);
+  await Promise.all([writeFile(path.join(first, 'first.md'), '# First'), writeFile(path.join(second, 'second.md'), '# Second')]);
+  await configure('first docs');
+  const args = ['start', '--config', path.basename(config), '--host', '127.0.0.1', '--port', '0'];
+  const started = await command(args);
+  const firstUrl = address(started.stdout);
+  assert.deepEqual(await getFiles(firstUrl), ['first.md'], 'start returns with the server running in the background');
+  assert.equal(address((await command(['status'])).stdout).href, firstUrl.href);
+  assert.equal(address((await command(args)).stdout).href, firstUrl.href, 'repeat start preserves running instance');
+  assert.ok((await command(['logs'])).stdout.includes(first), 'logs include the first service start');
+
+  await writeFile(config, 'directories: "unterminated\n');
+  await assert.rejects(command(['reload']));
+  assert.deepEqual(await getFiles(firstUrl), ['first.md'], 'invalid reload preserves the running service');
+
+  follower = spawn(service, ['logs', '-f'], { cwd: temp, env, stdio: ['ignore', 'pipe', 'ignore'] });
+  followClosed = once(follower, 'close');
+  let followed = '';
+  follower.stdout.setEncoding('utf8');
+  follower.stdout.on('data', (chunk) => { followed = (followed + chunk).slice(-20_000); });
+  await configure('second docs');
+  const reloaded = await command(['reload'], first);
+  const nextUrl = address(reloaded.stdout);
+  assert.deepEqual(await getFiles(nextUrl), ['second.md'], 'reload applies edited YAML and uses original working directory');
+  for (let attempt = 0; attempt < 50 && !followed.includes(second); attempt++) await sleep(100);
+  assert.ok(followed.includes(second), 'logs -f shows new output on reload');
+  follower.kill('SIGINT');
+  await followClosed;
+  assert.deepEqual(await getFiles(nextUrl), ['second.md'], 'exiting log follow leaves the service running');
+
+  await command(['stop']);
+  await command(['stop']);
+  await assert.rejects(command(['status']), { code: 1 });
+  await assert.rejects(fetch(nextUrl, { signal: AbortSignal.timeout(2000) }));
+  console.log('Linux background start, status, safe YAML reload, live logs, and stop passed.');
+} finally {
+  if (follower && follower.exitCode === null && follower.signalCode === null) follower.kill('SIGTERM');
+  if (followClosed) await followClosed.catch(() => {});
+  await command(['stop']).catch(() => {});
+  await rm(temp, { recursive: true, force: true });
+}
