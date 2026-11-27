@@ -12,7 +12,18 @@
 
 ## 启动
 
-需要 Node.js 22 或更高版本。首次安装或升级到 0.2.0 时，在项目根目录运行 `npm install`，Windows PowerShell 可用 `npm.cmd install`。本次升级增加了 YAML 解析依赖。
+### 便携版
+
+便携包内含 Node.js 和运行依赖。把压缩包完整解压后直接启动，使用者无需安装 Node.js 或运行 `npm install`。
+
+- **Windows x64** 解压 ZIP，双击 `CrossnoteDocs.exe`。管理窗口直接打开，服务在后台运行。
+- **Linux x64** 解压 tar.gz，进入解压出的目录，运行 `./start.sh /srv/docs`，也可以用 `./start.sh --config ./config.yaml`。
+
+维护者可在对应平台使用 Node.js 22 或更高版本运行 `npm install --omit=dev`，再运行 `npm run package:portable` 生成 `dist/` 下的便携目录。如果本机的 Node.js 安装目录不包含发行包的 `LICENSE`，用 `npm run package:portable -- --node-license <对应版本的 LICENSE 路径>` 指定。Windows 打包需要系统的 .NET Framework C# 编译器。压缩整个便携目录即可分发。
+
+### 从源码启动
+
+从源码启动需要 Node.js 22 或更高版本。在项目根目录运行 `npm install`，Windows PowerShell 可用 `npm.cmd install`。
 
 ### Windows 管理界面
 

@@ -165,13 +165,17 @@ function Show-Problem([string]$message) {
 }
 
 function New-NodeProcess([string]$scriptFile, [string]$arguments) {
-    $node = Get-Command node.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-    if (-not $node) {
-        throw '找不到 Node.js。请安装 Node.js 22 或更新版本，并确保 node.exe 在 PATH 中。'
+    $nodePath = Join-Path $project 'runtime\node.exe'
+    if (-not [IO.File]::Exists($nodePath)) {
+        $node = Get-Command node.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if (-not $node) {
+            throw '找不到 Node.js。请使用便携版，或安装 Node.js 22 及以上版本。'
+        }
+        $nodePath = $node.Source
     }
 
     $info = [Diagnostics.ProcessStartInfo]::new()
-    $info.FileName = $node.Source
+    $info.FileName = $nodePath
     $info.WorkingDirectory = $project
     $info.Arguments = '"{0}" {1}' -f (Join-Path $project $scriptFile), $arguments
     $info.UseShellExecute = $false

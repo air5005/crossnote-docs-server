@@ -1,0 +1,62 @@
+name: Build portable packages
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/portable.yml
+      - package.json
+      - package-lock.json
+      - config.example.yaml
+      - examples/**
+      - public/**
+      - scripts/**
+      - src/**
+      - test/**
+      - windows/**
+
+permissions:
+  contents: read
+
+jobs:
+  portable:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2022
+            platform: windows-x64
+            extension: zip
+          - runner: ubuntu-24.04
+            platform: linux-x64
+            extension: tar.gz
+    name: Portable ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    env:
+      PACKAGE_NAME: crossnote-docs-server-${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          architecture: x64
+      - run: npm install --omit=dev --no-audit --no-fund
+      - run: npm test
+      - run: npm run package:portable -- --out dist/${{ env.PACKAGE_NAME }}
+      - run: node scripts/smoke-portable.mjs dist/${{ env.PACKAGE_NAME }}
+      - name: Create Windows archive
+        if: runner.os == 'Windows'
+        run: tar.exe -a -cf "dist/$($env:PACKAGE_NAME).zip" -C dist "$env:PACKAGE_NAME"
+      - name: Create Linux archive
+        if: runner.os == 'Linux'
+        run: tar -czf "dist/$PACKAGE_NAME.tar.gz" -C dist "$PACKAGE_NAME"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.PACKAGE_NAME }}
+          path: dist/${{ env.PACKAGE_NAME }}.${{ matrix.extension }}
+          if-no-files-found: error
+          compression-level: 0
