@@ -74,6 +74,8 @@ Linux 便携包解压后，可在普通用户权限下通过 `crossnote.sh` 管�
 
 日志写入 `${XDG_STATE_HOME:-$HOME/.local/state}/crossnote-docs-server/` 下对应安装目录的 `service.log`，也可用 `CROSSNOTE_STATE_DIR` 指定私有状态目录。`./start.sh` 仍可用于临时前台运行。管理脚本使用 Linux 的 `flock` 命令（Fedora 的 util-linux 软件包提供）。
 
+Linux 启动时默认等待 Crossnote 初始化 120 秒。文档较多或位于较慢的挂载盘时，可用 `CROSSNOTE_STARTUP_TIMEOUT_SECONDS=300 ./crossnote.sh start --config ./config.yaml` 延长等待。`reload` 会沿用启动时的设置。
+
 ## 通过 Linux 服务器 IP 访问
 
 先用 `ip -br address` 查看服务器网卡的 IP。下面用 `192.168.1.179` 举例，请换成服务器的实际 IP。
@@ -108,4 +110,3 @@ Word 预览默认「适应宽度」。浏览器宽度变化或开关目录时，
 
 - [Crossnote 0.9.44](https://github.com/shd101wyy/crossnote/tree/0.9.44) 提供 Markdown 预览、Mermaid 渲染和编辑。
 - [docx-preview](https://github.com/VolodymyrBaydalka/docxjs) 提供浏览器内 DOCX 预览。
-

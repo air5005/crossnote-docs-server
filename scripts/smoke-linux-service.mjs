@@ -5,6 +5,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 
 const directory = process.argv[2];
@@ -22,8 +23,8 @@ const run = promisify(execFile);
 let follower;
 let followClosed;
 
-function command(args, cwd = temp) {
-  return run(service, args, { cwd, env, timeout: 55_000 });
+function command(args, cwd = temp, environment = env) {
+  return run(service, args, { cwd, env: environment, timeout: 55_000 });
 }
 
 function address(output) {
@@ -46,7 +47,14 @@ try {
   await Promise.all([writeFile(path.join(first, 'first.md'), '# First'), writeFile(path.join(second, 'second.md'), '# Second')]);
   await configure('first docs');
   const args = ['start', '--config', path.basename(config), '--host', '127.0.0.1', '--port', '0'];
-  const started = await command(args);
+  const preload = path.join(temp, 'delay-crossnote.mjs');
+  await writeFile(preload, `if (process.argv[1]?.endsWith('/crossnote/bin/crossnote.js')) {
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+  }`);
+  const delayed = { ...env, NODE_OPTIONS: `--import=${pathToFileURL(preload)}` };
+  await assert.rejects(command(args, temp, { ...delayed, CROSSNOTE_STARTUP_TIMEOUT_SECONDS: '1' }));
+  assert.match((await command(['logs'])).stdout, /Crossnote 启动超时（等待 1 秒/);
+  const started = await command(args, temp, { ...delayed, CROSSNOTE_STARTUP_TIMEOUT_SECONDS: '30' });
   const firstUrl = address(started.stdout);
   assert.deepEqual(await getFiles(firstUrl), ['first.md'], 'start returns with the server running in the background');
   assert.equal(address((await command(['status'])).stdout).href, firstUrl.href);

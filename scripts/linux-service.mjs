@@ -8,6 +8,7 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { crossnoteStartupTimeout } from '../src/crossnote.mjs';
 
 const controller = fileURLToPath(import.meta.url);
 const project = fileURLToPath(new URL('..', import.meta.url));
@@ -28,8 +29,12 @@ if (Buffer.byteLength(path.join(socketFolder, socketName)) > 103) socketFolder =
 const socketPath = path.join(socketFolder, socketName);
 const lockPath = `${socketPath}.lock`;
 
-const startTimeout = 40_000;
 const stopTimeout = 15_000;
+const responseTimeout = 10_000;
+
+function startupWait() {
+  return crossnoteStartupTimeout() + responseTimeout;
+}
 
 async function makePrivateDirectory(directory) {
   await mkdir(directory, { recursive: true, mode: 0o700 });
@@ -64,13 +69,13 @@ async function launchArgs(input) {
   throw new Error('请指定文档目录或使用 start --config <YAML 文件>');
 }
 
-function send(command) {
+function send(command, timeout = responseTimeout) {
   return new Promise((resolve, reject) => {
     const socket = createConnection(socketPath, () => socket.write(`${command}\n`));
     let reply = '';
     socket.setEncoding('utf8');
     socket.on('data', (data) => { reply += data; });
-    socket.setTimeout(startTimeout + stopTimeout + 10_000, () => socket.destroy(new Error('响应超时')));
+    socket.setTimeout(timeout, () => socket.destroy(new Error('响应超时')));
     socket.once('error', (error) => {
       if (['ENOENT', 'ECONNREFUSED'].includes(error.code)) resolve(null);
       else reject(error);
@@ -103,7 +108,8 @@ async function runCommand(command, input) {
       return;
     }
     if (!current) throw new Error('服务未运行，请先启动');
-    const result = await send(command);
+    const wait = command === 'reload' ? (current.startTimeout ?? startupWait()) : 0;
+    const result = await send(command, wait + stopTimeout + responseTimeout);
     if (!result?.ok) throw new Error(result?.error || '服务管理器已退出');
     if (command === 'reload') printRunning(result, '已重新加载');
     else console.log('已停止');
@@ -116,6 +122,7 @@ async function runCommand(command, input) {
   }
 
   const args = await launchArgs(input);
+  const startTimeout = startupWait();
   await validate(args);
   try { await unlink(socketPath); }
   catch (error) { if (error.code !== 'ENOENT') throw error; }
@@ -142,7 +149,7 @@ async function runCommand(command, input) {
     if (daemon.exitCode !== null || daemon.signalCode) break;
     await delay(150);
   }
-  if (daemon.exitCode === null && !daemon.signalCode) await send('stop');
+  if (daemon.exitCode === null && !daemon.signalCode) await send('stop', stopTimeout + responseTimeout);
   throw new Error(`服务启动失败，请查看日志：${log}`);
 }
 
@@ -177,6 +184,7 @@ function launchWorker(args) {
 }
 
 async function runDaemon(args) {
+  const startTimeout = startupWait();
   let worker;
   let busy = false;
 
@@ -195,7 +203,7 @@ async function runDaemon(args) {
   }
 
   async function command(action) {
-    if (action === 'status') return { url: worker?.url, pid: worker?.child.pid };
+    if (action === 'status') return { url: worker?.url, pid: worker?.child.pid, startTimeout };
     if (!['reload', 'stop'].includes(action)) return { ok: false, error: '不支持的操作' };
     if (busy || !worker) return { ok: false, error: '正在处理另一项服务操作' };
     busy = true;
@@ -226,7 +234,7 @@ async function runDaemon(args) {
     let input = '';
     socket.setEncoding('utf8');
     socket.on('error', () => {});
-    socket.setTimeout(startTimeout + stopTimeout + 10_000, () => socket.destroy());
+    socket.setTimeout(startTimeout + stopTimeout + responseTimeout, () => socket.destroy());
     function read(data) {
       input += data;
       if (input.length > 64) { socket.destroy(); return; }
