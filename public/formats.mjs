@@ -4,7 +4,7 @@ const maxPrettyChars = 32 * 1024 * 1024;
 const maxTopics = 10_000;
 const maxDepth = 80;
 
-export function formatJsonSource(source) {
+export function formatJsonSource(source, maxChars = maxPrettyChars) {
   JSON.parse(source);
   const tokens = /"(?:[^"\\]|\\[\s\S])*"|[{}\[\],:]|[^\s{}\[\],:"]+/g;
   const pieces = [];
@@ -24,7 +24,7 @@ export function formatJsonSource(source) {
     const indent = newline ? `\n${'  '.repeat(Math.min(depth, 40))}` : '';
     const piece = `${indent}${token}${token === ':' ? ' ' : ''}`;
     length += piece.length;
-    if (length > maxPrettyChars) return null;
+    if (length > maxChars) return null;
     if (chunk.length >= 64 * 1024) {
       pieces.push(chunk);
       chunk = '';
@@ -182,6 +182,14 @@ function button(text, action) {
   return control;
 }
 
+function wrapButton(preview) {
+  const wrap = button('自动换行', () => {
+    wrap.setAttribute('aria-pressed', String(preview.classList.toggle('is-wrapped')));
+  });
+  wrap.setAttribute('aria-pressed', 'false');
+  return wrap;
+}
+
 function showJson(source, toolbar, content, status) {
   const preview = element('pre', 'json-source');
   content.append(preview);
@@ -204,11 +212,75 @@ function showJson(source, toolbar, content, status) {
     });
     toolbar.append(mode);
   }
-  const wrap = button('自动换行', () => {
-    wrap.setAttribute('aria-pressed', String(preview.classList.toggle('is-wrapped')));
+  toolbar.append(wrapButton(preview));
+}
+
+function showJsonLines(source, toolbar, content, status) {
+  if (!source.length) {
+    status.textContent = 'JSONL 文件为空。';
+    return;
+  }
+
+  const pageSize = 100;
+  const offsets = [0];
+  let lineCount = 0;
+  for (let end = source.indexOf('\n'); end !== -1; end = source.indexOf('\n', end + 1)) {
+    lineCount++;
+    if (lineCount % pageSize === 0 && end + 1 < source.length) offsets.push(end + 1);
+  }
+  if (!source.endsWith('\n')) lineCount++;
+
+  const records = element('ol', 'jsonl-records');
+  const range = element('output');
+  let page = 0;
+  let pretty = false;
+  const previous = button('上一页', () => { page--; renderPage(); });
+  const next = button('下一页', () => { page++; renderPage(); });
+  const mode = button('格式化本页', () => {
+    pretty = !pretty;
+    mode.textContent = pretty ? '显示原文' : '格式化本页';
+    renderPage();
   });
-  wrap.setAttribute('aria-pressed', 'false');
-  toolbar.append(wrap);
+
+  function renderPage() {
+    const start = page * pageSize + 1;
+    const lines = source.slice(offsets[page], offsets[page + 1]).split('\n');
+    if (lines.at(-1) === '') lines.pop();
+    let remaining = maxPrettyChars;
+    records.start = start;
+    records.replaceChildren(...lines.map((record) => {
+      const line = record.replace(/\r$/, '');
+      const row = element('li');
+      let text = line;
+      try {
+        if (pretty) {
+          const formatted = formatJsonSource(line, remaining);
+          if (formatted !== null) {
+            text = formatted;
+            remaining -= formatted.length;
+          } else {
+            row.append(element('small', 'jsonl-note', '格式化结果过大，已显示原文。'));
+          }
+        } else {
+          JSON.parse(line);
+        }
+      } catch (error) {
+        if (!(error instanceof SyntaxError)) throw error;
+        row.append(element('small', 'jsonl-error', '无效 JSON'));
+      }
+      row.append(element('pre', 'json-source', text));
+      return row;
+    }));
+    range.value = `第 ${start}–${start + lines.length - 1} 行 / 共 ${lineCount} 行`;
+    previous.disabled = page === 0;
+    next.disabled = page === offsets.length - 1;
+    content.scrollTo(0, 0);
+  }
+
+  content.append(records);
+  toolbar.append(previous, range, next, mode, wrapButton(records));
+  renderPage();
+  status.hidden = true;
 }
 
 function renderBranch({ title, children }) {
@@ -282,7 +354,7 @@ async function showViewer() {
   const content = document.querySelector('#format-content');
 
   try {
-    if (!path || (type !== 'json' && type !== 'xmind')) throw new Error('文档预览参数不完整。');
+    if (!path || !['json', 'jsonl', 'xmind'].includes(type)) throw new Error('文档预览参数不完整。');
     const query = new URLSearchParams({ path });
     if (root !== null) query.set('root', root);
     const response = await fetch(`/api/format?${query}`);
@@ -294,8 +366,9 @@ async function showViewer() {
     const bytes = await readBytes(response, isMap ? maxMapBytes : maxTextBytes,
       `文件超过 ${isMap ? 32 : 16} MiB 预览上限。`);
     if (isMap) showMap(await readXMindArchive(bytes), toolbar, content, status);
+    else if (type === 'jsonl') showJsonLines(decodeText(bytes), toolbar, content, status);
     else showJson(decodeText(bytes), toolbar, content, status);
-    toolbar.hidden = false;
+    toolbar.hidden = !toolbar.childElementCount;
   } catch (error) {
     status.hidden = false;
     status.dataset.error = 'true';

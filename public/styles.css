@@ -47,7 +47,7 @@ button:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--focus)
 .tree-icon { display: inline-grid; font-size: .69rem; place-items: center; min-width: 23px; height: 21px; font-weight: 700; border-radius: 4px; color: #2e5d51; background: #e1ece5; }
 .tree-icon[data-type="pdf"] { background: #f9e7df; color: #87453d; }
 .tree-icon[data-type="docx"] { background: #e1eafb; color: #2c5485; }
-.tree-icon[data-type="json"] { background: #f0eae0; color: #765321; }
+.tree-icon[data-type="json"], .tree-icon[data-type="jsonl"] { background: #f0eae0; color: #765321; }
 .tree-icon[data-type="xmind"] { background: #f0e6f4; color: #71467e; }
 .tree-icon[data-type="directory"] { min-width: 13px; background: transparent; font-size: .86rem; }
 .tree-row[aria-expanded="true"] .tree-icon[data-type="directory"] { transform: rotate(90deg); }

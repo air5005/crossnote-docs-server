@@ -22,7 +22,14 @@ body { display: flex; flex-direction: column; margin: 0; height: 100vh; }
 .format-status[data-error="true"] { color: #922f28; }
 .format-content { flex: 1 1 auto; min-height: 0; overflow: auto; }
 .json-source { margin: 0; padding: 16px 20px 24px; min-width: max-content; tab-size: 2; font: .88rem/1.6 ui-monospace, Consolas, "SFMono-Regular", monospace; }
-.json-source.is-wrapped { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.json-source.is-wrapped, .jsonl-records.is-wrapped .json-source { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.jsonl-records { margin: 0; padding: 0 16px 0 5.5rem; font-variant-numeric: tabular-nums; }
+.jsonl-records > li { padding-block: 6px; border-bottom: 1px solid var(--border); }
+.jsonl-records > li::marker { color: #55685f; font: .8rem ui-monospace, Consolas, monospace; }
+.jsonl-records .json-source { min-height: 1.4em; padding: 0; }
+.jsonl-error, .jsonl-note { display: block; font-size: .8rem; }
+.jsonl-error { color: #922f28; }
+.jsonl-note { color: #55685f; }
 .mind-map { display: inline-flex; min-width: 100%; min-height: 100%; padding: 28px; align-items: center; zoom: var(--map-zoom, 1); }
 .mind-branch { position: relative; display: flex; align-items: center; gap: 32px; flex: 0 0 auto; }
 .mind-card { display: flex; align-items: center; position: relative; gap: 9px; flex: 0 0 auto; width: max-content; min-width: 82px; max-width: 264px; padding: 7px 11px; background: #ecf6ef; border: 1px solid #afcbb9; border-radius: 8px; box-shadow: 0 1px 3px #143f2710; }

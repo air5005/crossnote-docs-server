@@ -5,7 +5,7 @@ import { pipeline } from 'node:stream/promises';
 
 const types = new Map([
   ['.md', 'markdown'], ['.markdown', 'markdown'], ['.mdx', 'markdown'],
-  ['.pdf', 'pdf'], ['.docx', 'docx'], ['.json', 'json'], ['.xmind', 'xmind'],
+  ['.pdf', 'pdf'], ['.docx', 'docx'], ['.json', 'json'], ['.jsonl', 'jsonl'], ['.xmind', 'xmind'],
 ]);
 export const searchLimit = 100;
 const searchScanConcurrency = 16;

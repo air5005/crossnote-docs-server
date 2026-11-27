@@ -8,6 +8,7 @@
 | PDF (`.pdf`) | 使用浏览器的 PDF 查看器在页面内阅读。 |
 | Word (`.docx`) | 使用 `docx-preview` 阅读。右侧「目录」按 Word 标题级别导航。字体、复杂表格和分页可能和桌面 Word 有差异。 |
 | JSON (`.json`) | 格式化和查看原文，可切换自动换行。 |
+| JSON Lines (`.jsonl`) | 按行编号分页查看，可切换原文、格式化和自动换行。无效行单独标记。预览上限为 16 MiB。 |
 | XMind (`.xmind`) | 查看思维导图，可切换工作表、折叠分支和缩放。支持 `content.json` 和 XMind 8 的 `content.xml` 文档。 |
 
 ## 启动

@@ -23,6 +23,7 @@ const publicFiles = new Map([
 
 const previewFormats = new Map([
   ['json', { contentType: 'application/json; charset=utf-8', maxSize: 16 * 1024 * 1024 }],
+  ['jsonl', { contentType: 'application/x-ndjson; charset=utf-8', maxSize: 16 * 1024 * 1024 }],
   ['xmind', { contentType: 'application/vnd.xmind.workbook', maxSize: 32 * 1024 * 1024 }],
 ]);
 

@@ -13,11 +13,11 @@ const emptyView = document.querySelector('#empty-view');
 const recentList = document.querySelector('#recent-documents');
 const recentEmpty = document.querySelector('#recent-empty');
 const viewer = document.querySelector('#view');
-const formats = { markdown: 'Markdown', pdf: 'PDF', docx: 'Word', json: 'JSON', xmind: 'XMind' };
-const icons = { directory: '›', markdown: 'MD', pdf: 'PDF', docx: 'W', json: '{}', xmind: 'XM' };
+const formats = { markdown: 'Markdown', pdf: 'PDF', docx: 'Word', json: 'JSON', jsonl: 'JSONL', xmind: 'XMind' };
+const icons = { directory: '›', markdown: 'MD', pdf: 'PDF', docx: 'W', json: '{}', jsonl: '{}', xmind: 'XM' };
 const extensions = new Map([
   ['md', 'markdown'], ['markdown', 'markdown'], ['mdx', 'markdown'],
-  ['pdf', 'pdf'], ['docx', 'docx'], ['json', 'json'], ['xmind', 'xmind'],
+  ['pdf', 'pdf'], ['docx', 'docx'], ['json', 'json'], ['jsonl', 'jsonl'], ['xmind', 'xmind'],
 ]);
 const recentStorageKey = 'crossnote-docs-server.recent';
 const recentLimit = 8;
@@ -451,7 +451,7 @@ export function openDocument(entry) {
     frame.setAttribute('sandbox', 'allow-scripts');
     frame.src = '/docx.html';
   } else {
-    const isCustomFormat = entry.type === 'json' || entry.type === 'xmind';
+    const isCustomFormat = ['json', 'jsonl', 'xmind'].includes(entry.type);
     frame.src = isCustomFormat
       ? urlFor('/formats.html', entry, { type: entry.type })
       : urlFor(`/view/${entry.type}`, entry);

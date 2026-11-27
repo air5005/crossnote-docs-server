@@ -243,11 +243,13 @@ test('mounts multiple directories and keeps duplicate paths, previews, and edits
   t.after(() => rm(temp, { recursive: true, force: true }));
   const first = path.join(temp, 'first', 'docs');
   const second = path.join(temp, 'second', 'docs');
+  const records = '{"n":9007199254740993}\r\n{broken}\r\nfalse';
   const files = ['shared.md', 'shared.json', 'shared.xmind', 'shared.pdf', 'image.png'];
   const roots = await Promise.all([first, second].map(async (directory, index) => {
     await mkdir(directory, { recursive: true });
     await Promise.all(files.map((name) => writeFile(path.join(directory, name),
       name.endsWith('.json') ? JSON.stringify({ index }) : `${name}:${index}`)));
+    await writeFile(path.join(directory, 'shared.JSONL'), records);
     await Promise.all(Array.from({ length: 51 }, (_, number) =>
       writeFile(path.join(directory, `batch-${number}.md`), 'fixture')));
     return realpath(directory);
@@ -290,10 +292,10 @@ test('mounts multiple directories and keeps duplicate paths, previews, and edits
   const secondListing = await (await get('/api/tree', { root: key })).json();
   assert.ok(secondListing.entries.every(({ root, rootKey }) => root === '1' && rootKey === key));
   assert.deepEqual(secondListing.entries.filter(({ name }) => name.startsWith('shared.')).map(({ type }) => type),
-    ['json', 'markdown', 'pdf', 'xmind']);
+    ['json', 'jsonl', 'markdown', 'pdf', 'xmind']);
 
   const search = await (await get('/api/search', { q: 'shared' })).json();
-  assert.equal(search.entries.length, 8);
+  assert.equal(search.entries.length, 10);
   assert.equal(search.hasMore, false);
   assert.deepEqual(search.entries.filter(({ type }) => type === 'markdown').map(({ root, absolutePath }) => [root, absolutePath]),
     roots.map((directory, index) => [String(index), path.join(directory, 'shared.md')]));
@@ -301,11 +303,16 @@ test('mounts multiple directories and keeps duplicate paths, previews, and edits
   assert.equal(capped.entries.length, 100);
   assert.equal(capped.hasMore, true);
   const scoped = await (await get('/api/search', { q: 'shared', root: key })).json();
-  assert.equal(scoped.entries.length, 4);
+  assert.equal(scoped.entries.length, 5);
+  assert.ok(scoped.entries.some((entry) => entry.name === 'shared.JSONL' && entry.type === 'jsonl'));
 
   const json = await get('/api/format', { path: 'shared.json', root: '1' });
   assert.match(json.headers.get('content-type'), /^application\/json/);
   assert.deepEqual(await json.json(), { index: 1 });
+  const jsonl = await get('/api/format', { path: 'shared.JSONL', root: key });
+  assert.equal(jsonl.status, 200);
+  assert.equal(jsonl.headers.get('content-type'), 'application/x-ndjson; charset=utf-8');
+  assert.equal(await jsonl.text(), records);
   const mind = await get('/api/format', { path: 'shared.xmind', root: key });
   assert.equal(mind.headers.get('content-type'), 'application/vnd.xmind.workbook');
   assert.equal(await mind.text(), 'shared.xmind:1');
