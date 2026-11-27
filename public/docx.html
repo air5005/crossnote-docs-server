@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" class="word-viewer-root">
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -13,6 +13,10 @@
   </head>
   <body class="word-viewer">
     <header id="word-toolbar" class="word-toolbar" hidden>
+      <select id="word-view-mode" class="toolbar-button word-view-mode" aria-label="Word 页面显示方式">
+        <option value="fit">适应宽度</option>
+        <option value="original">原始大小</option>
+      </select>
       <button id="word-outline-toggle" class="toolbar-button" type="button" aria-controls="word-outline" aria-expanded="false">目录</button>
     </header>
     <p id="word-message" role="status">正在读取 Word 文件…</p>
