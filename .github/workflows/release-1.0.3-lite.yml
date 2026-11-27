@@ -1,0 +1,123 @@
+name: Add v1.0.3 npm-install package
+
+on:
+  push:
+    branches: [release/v1.0.3-lite]
+    paths: [.github/workflows/release-1.0.3-lite.yml]
+
+permissions:
+  contents: read
+
+concurrency: release-v1.0.3-lite
+
+env:
+  PACKAGE: crossnote-docs-server-v1.0.3-lite
+  RELEASE_TAG: v1.0.3
+  RELEASE_COMMIT: 37fe8db2a4a4956ff83ea0d82373ea1e2e2fe62e
+
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_COMMIT }}
+          persist-credentials: false
+      - name: Package the tagged source and Windows launcher
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir staging
+          git archive --prefix="$PACKAGE/" HEAD README.md config.example.yaml crossnote.sh examples package.json public scripts src test windows | tar -x -C staging
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern crossnote-docs-server-windows-x64.zip
+          unzip -p crossnote-docs-server-windows-x64.zip crossnote-docs-server-windows-x64/CrossnoteDocs.exe > "staging/$PACKAGE/CrossnoteDocs.exe"
+          test -s "staging/$PACKAGE/CrossnoteDocs.exe"
+          test -x "staging/$PACKAGE/crossnote.sh"
+          test -s "staging/$PACKAGE/scripts/patch-crossnote.mjs"
+          jq -e --arg version "${RELEASE_TAG#v}" '.version == $version' "staging/$PACKAGE/package.json" >/dev/null
+          export TZ=UTC
+          find "staging/$PACKAGE" -exec touch -d "$(git show -s --format=%cI HEAD)" {} +
+          (cd staging && find "$PACKAGE" -print | LC_ALL=C sort | zip -X -q "../$PACKAGE.zip" -@)
+          unzip -tq "$PACKAGE.zip"
+          stat -c '%n %s bytes' "$PACKAGE.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.PACKAGE }}
+          path: ${{ env.PACKAGE }}.zip
+          if-no-files-found: error
+
+  test:
+    needs: package
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ env.PACKAGE }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          architecture: x64
+      - name: Extract on Linux
+        if: runner.os == 'Linux'
+        run: unzip -q "$PACKAGE.zip"
+      - name: Extract on Windows
+        if: runner.os == 'Windows'
+        run: Expand-Archive -LiteralPath "$env:PACKAGE.zip" -DestinationPath .
+      - name: Install dependencies in the extracted package
+        working-directory: ${{ env.PACKAGE }}
+        run: npm install --omit=dev --no-audit --no-fund
+      - name: Run the package tests
+        working-directory: ${{ env.PACKAGE }}
+        run: npm test
+      - name: Verify Linux background service with system Node.js
+        if: runner.os == 'Linux'
+        working-directory: ${{ env.PACKAGE }}
+        run: node scripts/smoke-linux-service.mjs .
+
+  publish:
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ env.PACKAGE }}
+      - name: Add the verified package to the existing release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG" --jq .object.sha)" = "$RELEASE_COMMIT"
+          asset="$PACKAGE.zip"
+          digest="sha256:$(sha256sum "$asset" | cut -d ' ' -f 1)"
+          release_api="repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG"
+          current_digest=$(gh api "$release_api" --jq ".assets[] | select(.name == \"$asset\") | .digest")
+          if [ -z "$current_digest" ]; then
+            gh release upload "$RELEASE_TAG" "$asset" --repo "$GITHUB_REPOSITORY"
+          else
+            test "$current_digest" = "$digest"
+          fi
+          test "$(gh api "$release_api" --jq ".assets[] | select(.name == \"$asset\") | .digest")" = "$digest"
+
+          gh api "$release_api" --jq .body > release-notes.md
+          if ! grep -Fq "$asset" release-notes.md; then
+            cat >> release-notes.md <<'NOTES'
+
+          ### 轻量包（需要 Node.js 和 npm）
+
+          下载 `crossnote-docs-server-v1.0.3-lite.zip` 并解压。安装 Node.js 22 或更高版本后，在解压目录执行 `npm install --omit=dev`。Windows PowerShell 也可用 `npm.cmd install --omit=dev`。
+
+          - Windows x64 双击 `CrossnoteDocs.exe` 打开管理界面。
+          - Linux x64 可用 `./crossnote.sh start ./examples` 试跑，正式部署可用 `./crossnote.sh start --config ./config.yaml`。
+          NOTES
+            gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --notes-file release-notes.md
+          fi
