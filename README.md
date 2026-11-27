@@ -18,6 +18,8 @@
 
 双击 `windows/start.cmd`。在窗口内选择要监听的目录，填写监听 IP 和端口，然后启动服务。界面可停止服务、增删目录、打开浏览器和查看服务日志。修改配置后点击「保存并应用」，运行中的服务会短暂重启。关闭窗口会停止由该窗口启动的服务。
 
+点击窗口右上方的「最小化到托盘」，文档服务会继续运行。双击 Windows 通知区域里的 Crossnote 图标可恢复窗口，也可以右键选择「打开管理窗口」或「退出」。选择「退出」会停止该窗口启动的服务。
+
 配置默认保存在 `%LOCALAPPDATA%\CrossnoteDocsServer\config.yaml`。也可以从命令行运行 `windows\start.cmd "C:\path\config.yaml"` 使用已有的配置文件。
 
 ### Linux 命令行和 YAML

@@ -62,6 +62,14 @@ $form.ClientSize = [Drawing.Size]::new(750, 610)
 $form.MinimumSize = [Drawing.Size]::new(650, 550)
 $form.AutoScaleMode = 'Dpi'
 
+$trayMenu = [Windows.Forms.ContextMenuStrip]::new()
+$trayOpen = $trayMenu.Items.Add('打开管理窗口')
+$trayExit = $trayMenu.Items.Add('退出')
+$trayIcon = [Windows.Forms.NotifyIcon]::new()
+$trayIcon.Icon = [Drawing.SystemIcons]::Application
+$trayIcon.Text = $form.Text
+$trayIcon.ContextMenuStrip = $trayMenu
+
 $layout = New-Row @(0)
 $layout.RowCount = 8
 $layout.Padding = [Windows.Forms.Padding]::new(18, 12, 18, 15)
@@ -76,7 +84,12 @@ $form.Controls.Add($layout)
 
 $title = New-Label 'Crossnote 文档服务'
 $title.Font = [Drawing.Font]::new('Microsoft YaHei UI', [single]17, [Drawing.FontStyle]::Bold)
-$layout.Controls.Add($title, 0, 0)
+$titleRow = New-Row @(0, 138)
+$minimizeToTray = New-Button '最小化到托盘'
+$minimizeToTray.Anchor = 'Right'
+$titleRow.Controls.Add($title, 0, 0)
+$titleRow.Controls.Add($minimizeToTray, 1, 0)
+$layout.Controls.Add($titleRow, 0, 0)
 
 $configRow = New-Row @(81, 0, 107)
 $configField = [Windows.Forms.TextBox]::new()
@@ -447,6 +460,22 @@ $openBrowser.Add_Click({
         }
     }
 })
+function Restore-ManagerWindow {
+    $form.Show()
+    if ($form.WindowState -eq 'Minimized') {
+        $form.WindowState = 'Normal'
+    }
+    $trayIcon.Visible = $false
+    $form.Activate()
+}
+
+$minimizeToTray.Add_Click({
+    $trayIcon.Visible = $true
+    $form.Hide()
+})
+$trayOpen.Add_Click({ Restore-ManagerWindow })
+$trayIcon.Add_DoubleClick({ Restore-ManagerWindow })
+$trayExit.Add_Click({ $form.Close() })
 $form.Add_FormClosing({
     $poll.Stop()
     if ($script:serviceProcess) {
@@ -468,6 +497,12 @@ try {
 }
 Set-State '已停止'
 $poll.Start()
-[void]$form.ShowDialog()
-$poll.Dispose()
-$form.Dispose()
+try {
+    [Windows.Forms.Application]::Run($form)
+} finally {
+    $trayIcon.Visible = $false
+    $trayIcon.Dispose()
+    $trayMenu.Dispose()
+    $poll.Dispose()
+    $form.Dispose()
+}
