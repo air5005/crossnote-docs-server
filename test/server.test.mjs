@@ -111,6 +111,13 @@ test('serves mixed documents and bridges the native Crossnote preview and editor
   assert.equal(word.status, 200);
   assert.match(word.headers.get('content-type'), /wordprocessingml/);
   assert.equal(await word.text(), 'Word fixture');
+  const wordViewer = await get('/docx.html');
+  assert.equal(wordViewer.status, 200);
+  assert.match(await wordViewer.text(), /id="word-outline-toggle"/);
+  const wordOutline = await get('/docx-outline.js');
+  assert.equal(wordOutline.status, 200);
+  assert.match(wordOutline.headers.get('content-type'), /javascript/);
+  await wordOutline.body.cancel();
 
   const address = Object.values(os.networkInterfaces()).flat()
     .find((item) => item?.family === 'IPv4' && !item.internal)?.address;

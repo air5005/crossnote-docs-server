@@ -15,6 +15,7 @@ const publicFiles = new Map([
   ['/styles.css', ['styles.css', 'text/css; charset=utf-8']],
   ['/docx.html', ['docx.html', 'text/html; charset=utf-8']],
   ['/docx.js', ['docx.js', 'text/javascript; charset=utf-8']],
+  ['/docx-outline.js', ['docx-outline.js', 'text/javascript; charset=utf-8']],
   ['/formats.html', ['formats.html', 'text/html; charset=utf-8']],
   ['/formats.mjs', ['formats.mjs', 'text/javascript; charset=utf-8']],
   ['/formats.css', ['formats.css', 'text/css; charset=utf-8']],

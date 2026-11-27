@@ -8,10 +8,21 @@
     <link rel="stylesheet" href="/styles.css">
     <script defer src="/vendor/jszip.js"></script>
     <script defer src="/vendor/docx-preview.js"></script>
+    <script defer src="/docx-outline.js"></script>
     <script defer src="/docx.js"></script>
   </head>
   <body class="word-viewer">
+    <header id="word-toolbar" class="word-toolbar" hidden>
+      <button id="word-outline-toggle" class="toolbar-button" type="button" aria-controls="word-outline" aria-expanded="false">目录</button>
+    </header>
     <p id="word-message" role="status">正在读取 Word 文件…</p>
-    <main id="word-pages" aria-label="Word 文档"></main>
+    <div id="word-layout" class="word-layout" hidden>
+      <main id="word-pages" aria-label="Word 文档" tabindex="0"></main>
+      <nav id="word-outline" class="word-outline" aria-labelledby="word-outline-title" hidden>
+        <h2 id="word-outline-title">文档目录</h2>
+        <ul id="word-outline-list" class="word-outline-list" hidden></ul>
+        <p id="word-outline-empty" class="word-outline-empty" hidden>没有识别到标题。使用 Word 的「标题 1」「标题 2」等样式后，这里会显示章节目录。</p>
+      </nav>
+    </div>
   </body>
 </html>

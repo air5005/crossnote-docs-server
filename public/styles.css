@@ -97,10 +97,24 @@ button:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--focus)
 .document-symbol i { height: 2px; display: block; border-radius: 2px; background: #60907e; margin: 4px 0; }
 .document-symbol i:last-child { width: 60%; }
 .mobile-toggle { display: none; }
-.word-viewer { background: #eef3ef; }
+.word-viewer { height: 100dvh; min-height: 0; overflow: hidden; background: #eef3ef; }
 .word-viewer #word-message { align-self: center; color: var(--muted); font-size: .88rem; text-align: center; margin: 32px 16px; }
 .word-viewer #word-message[data-kind="error"] { color: #883e39; }
-.word-viewer #word-pages { overflow: auto; }
+.word-toolbar { display: flex; justify-content: flex-end; flex: 0 0 auto; padding: 6px 12px; border-bottom: 1px solid var(--border); background: #fafcfb; }
+.word-toolbar .toolbar-button[aria-expanded="true"] { background: #e4f0e9; color: var(--primary); }
+.word-layout { position: relative; flex: 1 1 auto; display: flex; min-height: 0; }
+.word-viewer #word-pages { flex: 1 1 auto; min-width: 0; overflow: auto; background: #e6ebe8; }
+.word-viewer #word-pages .docx-wrapper { min-width: 100%; width: max-content; min-height: 100%; }
+.word-outline { flex: 0 0 min(25%, 260px); min-width: 180px; overflow: auto; padding: 13px 9px 16px; border-left: 1px solid var(--border); background: #f8fbf9; }
+.word-outline h2 { margin: 2px 8px 8px; color: #29493e; font-size: .9rem; }
+.word-outline-list { list-style: none; padding: 0; margin: 0; }
+.word-outline-link { display: block; width: 100%; padding: 6px 8px 6px calc(8px + var(--outline-indent, 0px)); border: 0; border-radius: 5px; background: transparent; color: #32574c; overflow-wrap: anywhere; text-align: left; font-size: .8rem; line-height: 1.4; }
+.word-outline-link:hover, .word-outline-link[aria-current] { background: #e4f0e9; color: #15483b; }
+.word-outline-empty { margin: 8px; color: var(--muted); font-size: .8rem; line-height: 1.55; }
+
+@media (max-width: 780px) {
+  .word-outline { position: absolute; z-index: 1; inset: 0 0 0 auto; width: min(82%, 260px); box-shadow: -4px 0 18px #20322b26; }
+}
 
 .file-search { width: min(580px, calc(100% - 24px)); max-height: calc(100dvh - 32px); margin: min(13vh, 112px) auto auto; padding: 15px; border: 1px solid var(--border); border-radius: 12px; color: #202b29; background: #fff; box-shadow: 0 20px 68px #1429223b; }
 .file-search::backdrop { background: #102a2466; }

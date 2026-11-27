@@ -6,7 +6,7 @@
 | --- | --- |
 | Markdown (`.md`、`.markdown`、`.mdx`) | 使用和 Markdown Preview Enhanced 相同的 Crossnote 预览，显示 Mermaid、标题目录和相对路径图片。编辑后保存回原文件。 |
 | PDF (`.pdf`) | 使用浏览器的 PDF 查看器在页面内阅读。 |
-| Word (`.docx`) | 使用 `docx-preview` 阅读。字体、复杂表格和分页可能和桌面 Word 有差异。 |
+| Word (`.docx`) | 使用 `docx-preview` 阅读。右侧「目录」按 Word 标题级别导航。字体、复杂表格和分页可能和桌面 Word 有差异。 |
 | JSON (`.json`) | 格式化和查看原文，可切换自动换行。 |
 | XMind (`.xmind`) | 查看思维导图，可切换工作表、折叠分支和缩放。支持 `content.json` 和 XMind 8 的 `content.xml` 文档。 |
 
@@ -65,6 +65,8 @@ npm start -- /srv/docs --host 192.168.1.179 --port 8080
 服务启动时会扫描目录并在内存建立文件索引。之后的查找使用内存索引，索引过期后会在后台更新。在磁盘上新增、移动或改名后，点击文件列表上的「刷新」可立即重新建立索引。
 
 打开 `examples/Welcome.md`，查看标题目录和 Mermaid 图。右键选择「编辑 Markdown」→「在预览中编辑」。保存后，用文本编辑器打开同一份 Markdown，确认修改已写回磁盘。
+
+在 Word 预览上方点「目录」可展开章节导航。目录使用「标题 1」「标题 2」等样式和文档中的大纲级别。如果标题只用了加粗或字号，可以在 Word 中应用正式标题样式。浏览器中的导航独立于 Word 文档正文里的自动目录字段。
 
 运行 `npm test` 可以检查文件树、文件查找、Markdown 编辑桥接、PDF 分段读取和服务器 IP 访问。测试使用本地模拟的 Crossnote 服务。实际渲染可用示例 Markdown 和目录中的 PDF、DOCX 在浏览器中检查。
 
