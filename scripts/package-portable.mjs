@@ -106,6 +106,7 @@ async function build() {
   const name = `${manifest.name}-${manifest.version}-${windows ? 'windows' : 'linux'}-x64`;
   const requested = path.resolve(values.out ?? path.join(project, 'dist', name));
   const appFiles = ['src', 'public', 'examples', 'package.json', 'README.md', 'config.example.yaml'];
+  appFiles.push(path.join('scripts', 'patch-crossnote.mjs'));
   if (windows) appFiles.push('windows');
   else appFiles.push('crossnote.sh', path.join('scripts', 'linux-service.mjs'));
   const sourceDirectories = [dependencies, ...appFiles.map((entry) => path.join(project, entry))];

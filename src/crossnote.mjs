@@ -24,6 +24,7 @@ export function launchCrossnote(roots) {
   const child = spawn(process.execPath, [
     bin, 'serve', '--host', '127.0.0.1', '--port', '0', '--json', ...directories,
   ], { stdio: ['ignore', 'pipe', 'inherit'], windowsHide: true });
+  child.once('spawn', () => console.log(`文档服务 PID ${process.pid}，Crossnote 渲染进程 PID ${child.pid}`));
 
   const ready = new Promise((resolve, reject) => {
     const timer = setTimeout(() => {

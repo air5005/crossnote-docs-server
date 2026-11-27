@@ -77,6 +77,8 @@ Linux 便携包解压后，可在普通用户权限下通过 `crossnote.sh` 管�
 
 Linux 启动时默认等待 Crossnote 初始化 120 秒。文档较多或位于较慢的挂载盘时，可用 `CROSSNOTE_STARTUP_TIMEOUT_SECONDS=300 ./crossnote.sh start --config ./config.yaml` 延长等待。`reload` 会沿用启动时的设置。
 
+Linux 上每个文档目录的监听扫描会等待上一轮结束。文件变更只会更新已有预览的 Markdown，批量复制或同步文件时无需为每份文档创建渲染引擎。服务启动日志会分别显示文档服务和 Crossnote 渲染进程的 PID。
+
 ## 通过 Linux 服务器 IP 访问
 
 先用 `ip -br address` 查看服务器网卡的 IP。下面用 `192.168.1.179` 举例，请换成服务器的实际 IP。

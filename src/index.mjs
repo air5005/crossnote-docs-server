@@ -53,8 +53,9 @@ async function main() {
     const upstream = await ready;
     if (stopping) return;
     server = createDocumentServer({ roots, upstream, vendors });
-    child.once('exit', () => {
+    child.once('exit', (code, signal) => {
       if (!stopping) {
+        console.error(`Crossnote 渲染进程 PID ${child.pid} 意外退出（${signal ?? `退出码 ${code}`}）`);
         process.exitCode = 1;
         stop();
       }
