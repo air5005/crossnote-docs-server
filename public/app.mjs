@@ -23,10 +23,12 @@ const recentStorageKey = 'crossnote-docs-server.recent';
 const recentLimit = 8;
 const expandedFolders = new Set();
 const entriesByPath = new Map();
+const treeLoads = new WeakMap();
 const openViews = new Map();
 const viewsByWindow = new Map();
 let current;
 let treeRequest;
+let revealRevision = 0;
 let eventsConnected = false;
 let nextTabId = 0;
 let roots = [];
@@ -54,7 +56,7 @@ function recentEntry(value) {
   return { path, name, type, root, rootKey };
 }
 
-function recentRoot(entry) {
+function resolveEntryRoot(entry) {
   const match = entry.rootKey
     ? roots.find((root) => root.key === entry.rootKey)
     : roots.find((root) => root.id === (entry.root ?? '0'));
@@ -77,7 +79,7 @@ function readRecentPaths() {
 }
 
 function showRecentDocuments() {
-  const entries = recentPaths.map(recentRoot).filter(Boolean);
+  const entries = recentPaths.map(resolveEntryRoot).filter(Boolean);
   const unique = new Map(entries.map((entry) => [documentKey(entry), entry]));
   const rows = [...unique.values()].map((entry) => {
     const item = document.createElement('li');
@@ -114,7 +116,7 @@ function rememberDocument(entry) {
     ? { path: entry.path, root: entry.root, rootKey: entry.rootKey }
     : entry.path;
   recentPaths = [recentEntry(stored), ...recentPaths.filter((item) =>
-    documentKey(recentRoot(item) ?? item) !== key)].slice(0, recentLimit);
+    documentKey(resolveEntryRoot(item) ?? item) !== key)].slice(0, recentLimit);
   try {
     localStorage.setItem(recentStorageKey, JSON.stringify(recentPaths.map(({ path, root, rootKey }) =>
       root || rootKey ? { path, root, rootKey } : path)));
@@ -199,6 +201,7 @@ function setupSidebarSplitter() {
 export function showFolders(open) {
   folders.classList.toggle('is-open', open);
   toggleFolders.setAttribute('aria-expanded', String(open));
+  if (open) void revealCurrentFile();
 }
 
 function urlFor(route, { path, root, rootKey }, query = {}) {
@@ -212,6 +215,18 @@ async function checkResponse(response) {
   if (response.ok) return response;
   const detail = await response.json().catch(() => null);
   throw new Error(typeof detail?.error === 'string' ? detail.error : `HTTP ${response.status}`);
+}
+
+function setFolderOpen(entry, button, children, open, signal) {
+  children.hidden = !open;
+  button.setAttribute('aria-expanded', String(open));
+  const key = documentKey(entry);
+  if (!open) {
+    expandedFolders.delete(key);
+    return;
+  }
+  expandedFolders.add(key);
+  return loadTree(entry, children, signal);
 }
 
 function treeRow(entry) {
@@ -236,26 +251,13 @@ function treeRow(entry) {
 
   if (entry.type === 'directory') {
     const children = document.createElement('ul');
-    const open = expandedFolders.has(key);
     children.className = 'file-list';
-    children.hidden = !open;
-    button.setAttribute('aria-expanded', String(open));
-    button.addEventListener('click', () => {
-      children.hidden = !children.hidden;
-      button.setAttribute('aria-expanded', String(!children.hidden));
-      if (children.hidden) {
-        expandedFolders.delete(key);
-      } else {
-        expandedFolders.add(key);
-        if (!children.dataset.loaded && children.getAttribute('aria-busy') !== 'true') {
-          void loadTree(entry, children, treeRequest.signal);
-        }
-      }
-    });
     item.append(children);
-    if (open) void loadTree(entry, children, treeRequest.signal);
+    void setFolderOpen(entry, button, children, expandedFolders.has(key), treeRequest.signal);
+    button.addEventListener('click', () => {
+      void setFolderOpen(entry, button, children, children.hidden, treeRequest.signal);
+    });
   } else {
-    if (current && key === documentKey(current.entry)) button.setAttribute('aria-current', 'true');
     button.addEventListener('click', () => openDocument(entry));
   }
   return item;
@@ -268,7 +270,17 @@ function directoryMessage(container, message) {
   container.replaceChildren(item);
 }
 
-async function loadTree(directory, container, signal) {
+function loadTree(directory, container, signal) {
+  if (container.dataset.loaded) return;
+  let pending = treeLoads.get(container);
+  if (!pending) {
+    pending = readTree(directory, container, signal).finally(() => treeLoads.delete(container));
+    treeLoads.set(container, pending);
+  }
+  return pending;
+}
+
+async function readTree(directory, container, signal) {
   const isRoot = !directory;
   container.setAttribute('aria-busy', 'true');
   if (!isRoot) directoryMessage(container, '正在读取…');
@@ -316,6 +328,47 @@ function refreshTree() {
   treeMessage.textContent = '正在读取目录…';
   treeMessage.hidden = false;
   void loadTree(null, rootList, treeRequest.signal);
+  if (current) void revealCurrentFile();
+}
+
+function findTreeItem(container, entry) {
+  const key = documentKey(entry);
+  return Array.from(container.children).find((item) => item.children[0]?.dataset.document === key);
+}
+
+async function revealCurrentFile() {
+  const revision = ++revealRevision;
+  if (!current) return;
+  const { entry } = current;
+  const { signal } = treeRequest;
+  let container = tree.children[0];
+  const isCurrent = () => revision === revealRevision && !signal.aborted;
+  await loadTree(null, container, signal);
+  if (!isCurrent()) return;
+  const file = resolveEntryRoot(entry);
+  if (!file) return;
+
+  const parts = file.path.split('/');
+  const paths = parts.slice(0, -1).map((_, index) => parts.slice(0, index + 1).join('/'));
+  if (roots.length > 1) paths.unshift('');
+  for (const path of paths) {
+    const directory = { path, root: file.root, rootKey: file.rootKey };
+    const item = findTreeItem(container, directory);
+    if (!item?.children[1]) return;
+    const [button, children] = item.children;
+    await setFolderOpen(directory, button, children, true, signal);
+    container = children;
+    if (!isCurrent() || container.closest('[hidden]')) return;
+  }
+
+  const row = findTreeItem(container, file)?.children[0];
+  if (!row) return;
+  row.setAttribute('aria-current', 'true');
+  if (!tree.clientHeight) return;
+  const { top, bottom } = row.getBoundingClientRect();
+  const treeTop = tree.getBoundingClientRect().top + tree.clientTop;
+  if (top < treeTop) tree.scrollTop += top - treeTop;
+  else if (bottom > treeTop + tree.clientHeight) tree.scrollTop += bottom - treeTop - tree.clientHeight;
 }
 
 function setViewStatus(view, message, kind = '') {
@@ -336,6 +389,7 @@ function selectView(view, focus = false) {
   documentBar.hidden = !view;
   emptyView.hidden = !!view;
   for (const row of tree.querySelectorAll('.tree-row[aria-current]')) row.removeAttribute('aria-current');
+  void revealCurrentFile();
 
   if (!view) {
     setStatus('');
@@ -356,9 +410,6 @@ function selectView(view, focus = false) {
   documentLocation.title = location;
   documentFormat.textContent = formats[entry.type];
   documentHint.hidden = entry.type !== 'markdown';
-  const key = documentKey(entry);
-  const row = [...tree.querySelectorAll('.tree-row')].find((button) => button.dataset.document === key);
-  row?.setAttribute('aria-current', 'true');
   setStatus(view.status.message, view.status.kind);
   if (focus) view.label.focus({ preventScroll: true });
   view.label.scrollIntoView({ block: 'nearest', inline: 'nearest' });
