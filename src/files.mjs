@@ -5,9 +5,9 @@ import { pipeline } from 'node:stream/promises';
 
 const types = new Map([
   ['.md', 'markdown'], ['.markdown', 'markdown'], ['.mdx', 'markdown'],
-  ['.pdf', 'pdf'], ['.docx', 'docx'],
+  ['.pdf', 'pdf'], ['.docx', 'docx'], ['.json', 'json'], ['.xmind', 'xmind'],
 ]);
-const searchLimit = 100;
+export const searchLimit = 100;
 const searchScanConcurrency = 16;
 const searchOrder = new Intl.Collator('zh-CN', { numeric: true });
 
@@ -45,7 +45,7 @@ export function documentType(name) {
 }
 
 function visibleEntryType(entry) {
-  if (hidden(entry.name)) return;
+  if (hidden(entry.name) || /[\\:\x00-\x1f]/.test(entry.name)) return;
   if (entry.isDirectory()) return 'directory';
   if (entry.isFile()) return documentType(entry.name);
 }
@@ -108,7 +108,7 @@ async function scanDocuments(root) {
         const entries = await readdir(absolute, { withFileTypes: true });
         for (const entry of entries) {
           const type = visibleEntryType(entry);
-          if (!type || /[\\:\x00-\x1f]/.test(entry.name)) continue;
+          if (!type) continue;
           const item = documentEntry(entry.name, type, relative, absolute);
           if (type === 'directory') {
             directories.push({ absolute: path.join(absolute, entry.name), relative: item.path });

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, truncate, writeFile } from 'node:fs/promises';
 import { createServer, get as httpGet } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
@@ -226,4 +226,100 @@ test('searches unexpanded folders by filename and path with bounded results', as
     assert.deepEqual(await search('shortcut'), { entries: [], hasMore: false });
     assert.deepEqual((await search('handbook')).entries.map((entry) => entry.path), ['设计/归档/Updated handbook.PDF']);
   });
+});
+
+test('mounts multiple directories and keeps duplicate paths, previews, and edits scoped to the selected root', async (t) => {
+  const temp = await mkdtemp(path.join(os.tmpdir(), 'crossnote-mounts-'));
+  t.after(() => rm(temp, { recursive: true, force: true }));
+  const first = path.join(temp, 'first', 'docs');
+  const second = path.join(temp, 'second', 'docs');
+  const files = ['shared.md', 'shared.json', 'shared.xmind', 'shared.pdf', 'image.png'];
+  const roots = await Promise.all([first, second].map(async (directory, index) => {
+    await mkdir(directory, { recursive: true });
+    await Promise.all(files.map((name) => writeFile(path.join(directory, name),
+      name.endsWith('.json') ? JSON.stringify({ index }) : `${name}:${index}`)));
+    await Promise.all(Array.from({ length: 51 }, (_, number) =>
+      writeFile(path.join(directory, `batch-${number}.md`), 'fixture')));
+    return realpath(directory);
+  }));
+  await writeFile(path.join(roots[0], 'first-only.png'), 'attachment');
+
+  const upstream = createServer(async (request, response) => {
+    const url = new URL(request.url, 'http://localhost');
+    if (url.pathname === '/api/command') {
+      const chunks = [];
+      for await (const chunk of request) chunks.push(chunk);
+      const body = JSON.parse(Buffer.concat(chunks));
+      await writeFile(body.file, body.args[1]);
+      response.writeHead(200).end('saved');
+      return;
+    }
+    if (url.pathname.startsWith('/files/')) {
+      response.writeHead(200).end(url.searchParams.get('root'));
+      return;
+    }
+    response.writeHead(200, { 'Content-Type': 'text/html' }).end(url.searchParams.get('file'));
+  });
+  t.after(() => { upstream.close(); upstream.closeAllConnections(); });
+  const upstreamURL = await listen(upstream);
+
+  async function start(directories) {
+    const server = createDocumentServer({ roots: directories, upstream: upstreamURL, vendors: new Map() });
+    t.after(() => { server.close(); server.closeAllConnections(); });
+    return listen(server);
+  }
+
+  const url = await start(roots);
+  const get = (route, query = {}, base = url, options) =>
+    fetch(new URL(`${route}?${new URLSearchParams(query)}`, base), options);
+  const listing = await (await get('/api/tree')).json();
+  assert.deepEqual(listing.roots.map(({ id, name }) => [id, name]), [['0', 'docs (1)'], ['1', 'docs (2)']]);
+  assert.ok(listing.entries.every(({ root, rootKey }) => root === '0' && rootKey === listing.roots[0].key));
+  const key = listing.roots[1].key;
+
+  const secondListing = await (await get('/api/tree', { root: key })).json();
+  assert.ok(secondListing.entries.every(({ root, rootKey }) => root === '1' && rootKey === key));
+  assert.deepEqual(secondListing.entries.filter(({ name }) => name.startsWith('shared.')).map(({ type }) => type),
+    ['json', 'markdown', 'pdf', 'xmind']);
+
+  const search = await (await get('/api/search', { q: 'shared' })).json();
+  assert.equal(search.entries.length, 8);
+  assert.equal(search.hasMore, false);
+  assert.deepEqual(search.entries.filter(({ type }) => type === 'markdown').map(({ root, absolutePath }) => [root, absolutePath]),
+    roots.map((directory, index) => [String(index), path.join(directory, 'shared.md')]));
+  const capped = await (await get('/api/search', { q: 'batch-' })).json();
+  assert.equal(capped.entries.length, 100);
+  assert.equal(capped.hasMore, true);
+  const scoped = await (await get('/api/search', { q: 'shared', root: key })).json();
+  assert.equal(scoped.entries.length, 4);
+
+  const json = await get('/api/format', { path: 'shared.json', root: '1' });
+  assert.match(json.headers.get('content-type'), /^application\/json/);
+  assert.deepEqual(await json.json(), { index: 1 });
+  const mind = await get('/api/format', { path: 'shared.xmind', root: key });
+  assert.equal(mind.headers.get('content-type'), 'application/vnd.xmind.workbook');
+  assert.equal(await mind.text(), 'shared.xmind:1');
+  assert.equal((await get('/api/format', { path: 'shared.md', root: key })).status, 404);
+  assert.equal((await get('/api/format', { path: 'shared.json', root: '123' })).status, 404);
+  const tooLarge = path.join(roots[1], 'too-large.json');
+  await writeFile(tooLarge, '');
+  await truncate(tooLarge, 16 * 1024 * 1024 + 1);
+  assert.equal((await get('/api/format', { path: 'too-large.json', root: key })).status, 413);
+  const viewer = await get('/formats.html', { type: 'xmind', path: 'shared.xmind', root: key });
+  assert.equal(viewer.status, 200);
+  assert.match(await viewer.text(), /src="\/formats\.mjs"/);
+  assert.equal(await (await get('/view/pdf', { path: 'shared.pdf', root: key })).text(), 'shared.pdf:1');
+  assert.equal(await (await get('/view/markdown', { path: 'shared.md', root: key })).text(), path.join(roots[1], 'shared.md'));
+  assert.equal(await (await get('/files/image.png', { root: key })).text(), '1');
+  assert.equal((await get('/files/first-only.png', { root: '1' })).status, 404);
+
+  const reordered = await start([...roots].reverse());
+  const edited = await get('/api/markdown', { path: 'shared.md', root: key }, reordered, {
+    method: 'POST',
+    headers: { Origin: reordered.origin, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ command: 'updateMarkdown', text: '# Scope kept' }),
+  });
+  assert.equal(edited.status, 200);
+  assert.equal(await readFile(path.join(roots[1], 'shared.md'), 'utf8'), '# Scope kept');
+  assert.equal(await readFile(path.join(roots[0], 'shared.md'), 'utf8'), 'shared.md:0');
 });

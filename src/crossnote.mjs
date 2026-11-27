@@ -5,11 +5,12 @@ import { createInterface } from 'node:readline';
 
 const require = createRequire(import.meta.url);
 
-export function launchCrossnote(root) {
+export function launchCrossnote(roots) {
   const cli = require.resolve('crossnote/cli');
   const bin = path.resolve(path.dirname(cli), '../../bin/crossnote.js');
+  const directories = Array.isArray(roots) ? roots : [roots];
   const child = spawn(process.execPath, [
-    bin, 'serve', '--host', '127.0.0.1', '--port', '0', '--json', root,
+    bin, 'serve', '--host', '127.0.0.1', '--port', '0', '--json', ...directories,
   ], { stdio: ['ignore', 'pipe', 'inherit'], windowsHide: true });
 
   const ready = new Promise((resolve, reject) => {

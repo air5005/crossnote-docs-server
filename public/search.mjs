@@ -4,7 +4,7 @@ const dialog = document.querySelector('#file-search');
 const input = document.querySelector('#file-search-input');
 const results = document.querySelector('#file-search-results');
 const message = document.querySelector('#file-search-message');
-const labels = { markdown: 'MD', pdf: 'PDF', docx: 'W' };
+const labels = { markdown: 'MD', pdf: 'PDF', docx: 'W', json: '{}', xmind: 'XM' };
 let matches = [];
 let selected = -1;
 let pending;
@@ -37,7 +37,7 @@ function render(entries, status, hasMore = false) {
     option.id = `file-result-${index}`;
     option.setAttribute('role', 'option');
     option.setAttribute('aria-selected', 'false');
-    option.title = entry.path;
+    option.title = [entry.rootName, entry.path].filter(Boolean).join(' / ');
 
     const icon = document.createElement('span');
     icon.className = 'tree-icon';
@@ -50,7 +50,8 @@ function render(entries, status, hasMore = false) {
     name.textContent = entry.name;
     const path = document.createElement('span');
     path.className = 'search-option-path';
-    path.textContent = entry.path.slice(0, Math.max(0, entry.path.lastIndexOf('/'))) || '根目录';
+    const folder = entry.path.slice(0, Math.max(0, entry.path.lastIndexOf('/')));
+    path.textContent = [entry.rootName, folder].filter(Boolean).join(' / ') || '根目录';
     detail.append(name, path);
     option.append(icon, detail);
     option.addEventListener('click', () => choose(index));

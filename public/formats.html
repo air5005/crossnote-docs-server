@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'">
+    <title>文档预览</title>
+    <link rel="stylesheet" href="/formats.css">
+    <script defer src="/vendor/jszip.js"></script>
+    <script type="module" src="/formats.mjs"></script>
+  </head>
+  <body>
+    <header id="format-toolbar" class="format-toolbar" hidden></header>
+    <p id="format-status" class="format-status" role="status">正在读取文档…</p>
+    <main id="format-content" class="format-content" aria-label="文档内容" tabindex="0"></main>
+  </body>
+</html>

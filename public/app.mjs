@@ -13,11 +13,11 @@ const emptyView = document.querySelector('#empty-view');
 const recentList = document.querySelector('#recent-documents');
 const recentEmpty = document.querySelector('#recent-empty');
 const viewer = document.querySelector('#view');
-const formats = { markdown: 'Markdown', pdf: 'PDF', docx: 'Word' };
-const icons = { directory: '›', markdown: 'MD', pdf: 'PDF', docx: 'W' };
+const formats = { markdown: 'Markdown', pdf: 'PDF', docx: 'Word', json: 'JSON', xmind: 'XMind' };
+const icons = { directory: '›', markdown: 'MD', pdf: 'PDF', docx: 'W', json: '{}', xmind: 'XM' };
 const extensions = new Map([
   ['md', 'markdown'], ['markdown', 'markdown'], ['mdx', 'markdown'],
-  ['pdf', 'pdf'], ['docx', 'docx'],
+  ['pdf', 'pdf'], ['docx', 'docx'], ['json', 'json'], ['xmind', 'xmind'],
 ]);
 const recentStorageKey = 'crossnote-docs-server.recent';
 const recentLimit = 8;
@@ -29,21 +29,47 @@ let current;
 let treeRequest;
 let eventsConnected = false;
 let nextTabId = 0;
+let roots = [];
+let rootMetadataLoaded = false;
 let recentPaths = readRecentPaths();
 
-function recentEntry(path) {
+function documentKey({ root, rootKey, path }) {
+  return JSON.stringify([rootKey ?? root ?? '0', path]);
+}
+
+function documentDirectory(entry) {
+  const folder = entry.path.slice(0, Math.max(0, entry.path.lastIndexOf('/')));
+  return [roots.length > 1 ? entry.rootName : '', folder].filter(Boolean).join(' / ') || '根目录';
+}
+
+function recentEntry(value) {
+  const { path, root, rootKey } = typeof value === 'string' ? { path: value } : (value ?? {});
   if (typeof path !== 'string' || path.includes('\\')) return undefined;
   const parts = path.split('/');
   if (parts.some((part) => !part || part === '.' || part === '..')) return undefined;
   const name = parts.at(-1);
   const type = extensions.get(name.includes('.') ? name.split('.').at(-1).toLowerCase() : '');
-  return type ? { path, name, type, folder: parts.slice(0, -1).join('/') } : undefined;
+  if (!type || (root !== undefined && typeof root !== 'string') ||
+      (rootKey !== undefined && typeof rootKey !== 'string')) return undefined;
+  return { path, name, type, root, rootKey };
+}
+
+function recentRoot(entry) {
+  const match = entry.rootKey
+    ? roots.find((root) => root.key === entry.rootKey)
+    : roots.find((root) => root.id === (entry.root ?? '0'));
+  if (match) return { ...entry, root: match.id, rootName: match.name, rootKey: match.key };
+  if (rootMetadataLoaded && !entry.rootKey && !roots.length) return entry;
+  return undefined;
 }
 
 function readRecentPaths() {
   try {
     const stored = JSON.parse(localStorage.getItem(recentStorageKey));
-    if (Array.isArray(stored)) return [...new Set(stored.filter(recentEntry))].slice(0, recentLimit);
+    if (Array.isArray(stored)) {
+      const entries = stored.map(recentEntry).filter(Boolean);
+      return [...new Map(entries.map((entry) => [documentKey(entry), entry])).values()].slice(0, recentLimit);
+    }
   } catch {
     // Some browsers disable storage; keep the history for the current page.
   }
@@ -51,13 +77,15 @@ function readRecentPaths() {
 }
 
 function showRecentDocuments() {
-  const rows = recentPaths.map((path) => {
-    const entry = recentEntry(path);
+  const entries = recentPaths.map(recentRoot).filter(Boolean);
+  const unique = new Map(entries.map((entry) => [documentKey(entry), entry]));
+  const rows = [...unique.values()].map((entry) => {
     const item = document.createElement('li');
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'recent-row';
-    button.title = path;
+    const location = documentDirectory(entry);
+    button.title = `${location} / ${entry.name}`;
     const icon = document.createElement('span');
     icon.className = 'tree-icon';
     icon.dataset.type = entry.type;
@@ -68,9 +96,9 @@ function showRecentDocuments() {
     name.textContent = entry.name;
     const folder = document.createElement('span');
     folder.className = 'recent-path';
-    folder.textContent = entry.folder || '根目录';
+    folder.textContent = location;
     button.append(icon, name, folder);
-    button.addEventListener('click', () => openDocument(entriesByPath.get(path) ?? entry));
+    button.addEventListener('click', () => openDocument(entriesByPath.get(documentKey(entry)) ?? entry));
     item.append(button);
     return item;
   });
@@ -79,11 +107,17 @@ function showRecentDocuments() {
   recentEmpty.hidden = !!rows.length;
 }
 
-function rememberDocument(path) {
-  if (!recentEntry(path)) return;
-  recentPaths = [path, ...recentPaths.filter((item) => item !== path)].slice(0, recentLimit);
+function rememberDocument(entry) {
+  if (!recentEntry(entry)) return;
+  const key = documentKey(entry);
+  const stored = entry.rootKey || (entry.root && entry.root !== '0')
+    ? { path: entry.path, root: entry.root, rootKey: entry.rootKey }
+    : entry.path;
+  recentPaths = [recentEntry(stored), ...recentPaths.filter((item) =>
+    documentKey(recentRoot(item) ?? item) !== key)].slice(0, recentLimit);
   try {
-    localStorage.setItem(recentStorageKey, JSON.stringify(recentPaths));
+    localStorage.setItem(recentStorageKey, JSON.stringify(recentPaths.map(({ path, root, rootKey }) =>
+      root || rootKey ? { path, root, rootKey } : path)));
   } catch {
     // The in-memory recent list remains available.
   }
@@ -96,13 +130,82 @@ function setStatus(message, kind = '') {
   status.title = message;
 }
 
+function setupSidebarSplitter() {
+  const splitter = document.querySelector('#sidebar-splitter');
+  if (!splitter?.parentElement) return;
+  const workspace = splitter.parentElement;
+  const storageKey = 'crossnote-docs-server.sidebar-width';
+  const minWidth = 180;
+  const maxWidth = () => Math.max(minWidth, Math.min(620, Math.floor(workspace.clientWidth * .56)));
+  let desiredWidth = 286;
+  let drag;
+
+  function resize(width) {
+    desiredWidth = width;
+    const maximum = maxWidth();
+    const actual = Math.min(maximum, Math.max(minWidth, Math.round(width)));
+    workspace.style.setProperty('--sidebar-width', `${actual}px`);
+    splitter.setAttribute('aria-valuemax', String(maximum));
+    splitter.setAttribute('aria-valuenow', String(actual));
+    return actual;
+  }
+
+  function rememberWidth() {
+    try {
+      localStorage.setItem(storageKey, String(desiredWidth));
+    } catch {
+      // The width still applies for the current page.
+    }
+  }
+
+  try {
+    const stored = Number(localStorage.getItem(storageKey));
+    if (Number.isFinite(stored) && stored >= minWidth && stored <= 620) desiredWidth = stored;
+  } catch {
+    // Use the initial width when storage is unavailable.
+  }
+  resize(desiredWidth);
+  window.addEventListener('resize', () => resize(desiredWidth));
+
+  splitter.addEventListener('pointerdown', (event) => {
+    if (!event.isPrimary || event.button !== 0) return;
+    event.preventDefault();
+    drag = { pointer: event.pointerId, x: event.clientX, width: folders.getBoundingClientRect().width };
+    splitter.focus({ preventScroll: true });
+    splitter.setPointerCapture(event.pointerId);
+    document.body.classList.add('sidebar-resizing');
+  });
+  splitter.addEventListener('pointermove', (event) => {
+    if (drag?.pointer !== event.pointerId) return;
+    desiredWidth = resize(drag.width + event.clientX - drag.x);
+  });
+  splitter.addEventListener('lostpointercapture', (event) => {
+    if (drag?.pointer !== event.pointerId) return;
+    drag = undefined;
+    document.body.classList.remove('sidebar-resizing');
+    rememberWidth();
+  });
+  splitter.addEventListener('keydown', (event) => {
+    const step = event.shiftKey ? 48 : 16;
+    const width = folders.getBoundingClientRect().width;
+    const widths = { ArrowLeft: width - step, ArrowRight: width + step, Home: minWidth, End: maxWidth() };
+    if (!Object.hasOwn(widths, event.key)) return;
+    event.preventDefault();
+    desiredWidth = resize(widths[event.key]);
+    rememberWidth();
+  });
+}
+
 export function showFolders(open) {
   folders.classList.toggle('is-open', open);
   toggleFolders.setAttribute('aria-expanded', String(open));
 }
 
-function urlFor(route, path) {
-  return `${route}?${new URLSearchParams({ path })}`;
+function urlFor(route, { path, root, rootKey }, query = {}) {
+  const params = new URLSearchParams({ path, ...query });
+  const directory = rootKey ?? root;
+  if (directory !== undefined) params.set('root', directory);
+  return `${route}?${params}`;
 }
 
 async function checkResponse(response) {
@@ -112,13 +215,14 @@ async function checkResponse(response) {
 }
 
 function treeRow(entry) {
-  entriesByPath.set(entry.path, entry);
+  const key = documentKey(entry);
+  if (entry.type !== 'directory') entriesByPath.set(key, entry);
   const item = document.createElement('li');
   const button = document.createElement('button');
   button.type = 'button';
-  button.className = 'tree-row';
+  button.className = entry.sourceRoot ? 'tree-row tree-root' : 'tree-row';
   button.title = entry.name;
-  button.dataset.path = entry.path;
+  button.dataset.document = key;
   const icon = document.createElement('span');
   icon.className = 'tree-icon';
   icon.dataset.type = entry.type;
@@ -132,7 +236,7 @@ function treeRow(entry) {
 
   if (entry.type === 'directory') {
     const children = document.createElement('ul');
-    const open = expandedFolders.has(entry.path);
+    const open = expandedFolders.has(key);
     children.className = 'file-list';
     children.hidden = !open;
     button.setAttribute('aria-expanded', String(open));
@@ -140,18 +244,18 @@ function treeRow(entry) {
       children.hidden = !children.hidden;
       button.setAttribute('aria-expanded', String(!children.hidden));
       if (children.hidden) {
-        expandedFolders.delete(entry.path);
+        expandedFolders.delete(key);
       } else {
-        expandedFolders.add(entry.path);
+        expandedFolders.add(key);
         if (!children.dataset.loaded && children.getAttribute('aria-busy') !== 'true') {
-          void loadTree(entry.path, children, treeRequest.signal);
+          void loadTree(entry, children, treeRequest.signal);
         }
       }
     });
     item.append(children);
-    if (open) void loadTree(entry.path, children, treeRequest.signal);
+    if (open) void loadTree(entry, children, treeRequest.signal);
   } else {
-    if (entry.path === current?.entry.path) button.setAttribute('aria-current', 'true');
+    if (current && key === documentKey(current.entry)) button.setAttribute('aria-current', 'true');
     button.addEventListener('click', () => openDocument(entry));
   }
   return item;
@@ -164,19 +268,26 @@ function directoryMessage(container, message) {
   container.replaceChildren(item);
 }
 
-async function loadTree(path, container, signal) {
-  const isRoot = path === '';
+async function loadTree(directory, container, signal) {
+  const isRoot = !directory;
   container.setAttribute('aria-busy', 'true');
   if (!isRoot) directoryMessage(container, '正在读取…');
   try {
-    const response = await checkResponse(await fetch(urlFor('/api/tree', path), { signal }));
-    const { entries } = await response.json();
+    const response = await checkResponse(await fetch(urlFor('/api/tree', directory ?? { path: '' }), { signal }));
+    const { entries, roots: sourceRoots } = await response.json();
     if (signal.aborted) return;
-    const supportedEntries = entries.filter((entry) => Object.hasOwn(icons, entry.type));
+    if (isRoot) {
+      roots = sourceRoots ?? [];
+      rootMetadataLoaded = true;
+      showRecentDocuments();
+    }
+    const supportedEntries = isRoot && roots.length > 1
+      ? roots.map(({ id, key, name }) => ({ type: 'directory', path: '', root: id, rootKey: key, name, sourceRoot: true }))
+      : entries.filter((entry) => Object.hasOwn(icons, entry.type));
     container.replaceChildren(...supportedEntries.map(treeRow));
     container.dataset.loaded = 'true';
     if (isRoot) {
-      treeMessage.textContent = '此目录没有 Markdown、PDF 或 DOCX 文件。';
+      treeMessage.textContent = '该目录没有可查看的文件。';
       treeMessage.hidden = supportedEntries.length > 0;
     } else if (!supportedEntries.length) {
       directoryMessage(container, '没有可查看的文件。');
@@ -204,7 +315,7 @@ function refreshTree() {
   tree.setAttribute('aria-busy', 'false');
   treeMessage.textContent = '正在读取目录…';
   treeMessage.hidden = false;
-  void loadTree('', rootList, treeRequest.signal);
+  void loadTree(null, rootList, treeRequest.signal);
 }
 
 function setViewStatus(view, message, kind = '') {
@@ -240,10 +351,13 @@ function selectView(view, focus = false) {
   view.label.setAttribute('aria-selected', 'true');
   documentName.textContent = entry.name;
   documentName.title = entry.name;
-  documentLocation.textContent = entry.path.substring(0, entry.path.lastIndexOf('/')) || '根目录';
+  const location = documentDirectory(entry);
+  documentLocation.textContent = location;
+  documentLocation.title = location;
   documentFormat.textContent = formats[entry.type];
   documentHint.hidden = entry.type !== 'markdown';
-  const row = [...tree.querySelectorAll('.tree-row')].find((button) => button.dataset.path === entry.path);
+  const key = documentKey(entry);
+  const row = [...tree.querySelectorAll('.tree-row')].find((button) => button.dataset.document === key);
   row?.setAttribute('aria-current', 'true');
   setStatus(view.status.message, view.status.kind);
   if (focus) view.label.focus({ preventScroll: true });
@@ -260,7 +374,7 @@ function closeView(view) {
   view.request.abort();
   view.editorObserver?.disconnect();
   viewsByWindow.delete(view.frame.contentWindow);
-  openViews.delete(view.entry.path);
+  openViews.delete(documentKey(view.entry));
   view.tab.remove();
   view.pane.remove();
   if (current === view) selectView(next, true);
@@ -278,7 +392,7 @@ function createTab(entry, id) {
   label.setAttribute('role', 'tab');
   label.setAttribute('aria-selected', 'false');
   label.setAttribute('aria-controls', `panel-${id}`);
-  label.title = entry.path;
+  label.title = `${documentDirectory(entry)} / ${entry.name}`;
   label.tabIndex = -1;
   const icon = document.createElement('span');
   icon.className = 'tree-icon';
@@ -289,6 +403,12 @@ function createTab(entry, id) {
   name.className = 'file-name';
   name.textContent = entry.name;
   label.append(icon, name);
+  if (roots.length > 1 && entry.rootName) {
+    const source = document.createElement('span');
+    source.className = 'document-tab-source';
+    source.textContent = entry.rootName;
+    label.append(source);
+  }
   const close = document.createElement('button');
   close.type = 'button';
   close.className = 'document-tab-close';
@@ -302,8 +422,9 @@ function createTab(entry, id) {
 
 export function openDocument(entry) {
   if (!Object.hasOwn(formats, entry.type)) return;
-  const existing = openViews.get(entry.path);
-  rememberDocument(entry.path);
+  const key = documentKey(entry);
+  const existing = openViews.get(key);
+  rememberDocument(entry);
   showFolders(false);
   if (existing) {
     selectView(existing, true);
@@ -330,9 +451,12 @@ export function openDocument(entry) {
     frame.setAttribute('sandbox', 'allow-scripts');
     frame.src = '/docx.html';
   } else {
-    frame.src = urlFor(`/view/${entry.type}`, entry.path);
+    const isCustomFormat = entry.type === 'json' || entry.type === 'xmind';
+    frame.src = isCustomFormat
+      ? urlFor('/formats.html', entry, { type: entry.type })
+      : urlFor(`/view/${entry.type}`, entry);
     frame.addEventListener('load', () => {
-      if (entry.type === 'pdf' || !view.markdownReady) setViewStatus(view, '');
+      if (entry.type !== 'markdown' || !view.markdownReady) setViewStatus(view, '');
     });
   }
 
@@ -341,7 +465,7 @@ export function openDocument(entry) {
   pane.append(frame);
   tabList.append(tab);
   viewer.append(pane);
-  openViews.set(entry.path, view);
+  openViews.set(key, view);
   viewsByWindow.set(frame.contentWindow, view);
   selectView(view, true);
 }
@@ -367,7 +491,7 @@ tabList.addEventListener('keydown', (event) => {
 async function postMarkdown(view, command, text) {
   try {
     const payload = command === 'updateMarkdown' ? { command, text } : { command, args: [] };
-    await checkResponse(await fetch(urlFor('/api/markdown', view.entry.path), {
+    await checkResponse(await fetch(urlFor('/api/markdown', view.entry), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -380,7 +504,7 @@ async function postMarkdown(view, command, text) {
 
 async function sendDocx(view) {
   try {
-    const response = await checkResponse(await fetch(urlFor('/api/document', view.entry.path), { signal: view.request.signal }));
+    const response = await checkResponse(await fetch(urlFor('/api/document', view.entry), { signal: view.request.signal }));
     const bytes = await response.arrayBuffer();
     if (view.request.signal.aborted) return;
     // A sandboxed iframe has an opaque origin. Send only to the verified frame.
@@ -442,17 +566,26 @@ function localLink(view, rawHref) {
   }
   let target;
   let base = '';
+  let { root, rootName, rootKey } = view.entry;
   if (href.startsWith('/files/') || (parsed.origin === location.origin && parsed.pathname.startsWith('/files/'))) {
     target = decodePath(parsed.pathname.slice('/files/'.length));
+    const source = parsed.searchParams.get('root');
+    if (source !== null && source !== root && source !== rootKey) {
+      const directory = roots.find(({ id, key }) => id === source || key === source);
+      if (!directory && roots.length > 0) return;
+      root = directory?.id ?? source;
+      rootName = directory?.name;
+      rootKey = directory?.key;
+    }
   } else if (parsed.protocol === 'file:' || /^[a-z]:\//i.test(href)) {
     let native = decodePath(parsed.pathname);
     if (parsed.protocol !== 'file:') native = href.slice(0, 2) + native;
     else if (parsed.host) native = `//${parsed.host}${native}`;
     else native = native.replace(/^\/(?=[a-z]:\/)/i, '');
     const absolute = view.absolutePath?.replaceAll('\\', '/');
-    const root = absolute?.slice(0, absolute.length - view.entry.path.length);
-    if (!root || !normalizedFilePath(native).startsWith(normalizedFilePath(root))) return;
-    target = native.slice(root.length);
+    const rootPath = absolute?.slice(0, absolute.length - view.entry.path.length);
+    if (!rootPath || !normalizedFilePath(native).startsWith(normalizedFilePath(rootPath))) return;
+    target = native.slice(rootPath.length);
   } else if (/^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(href)) {
     return;
   } else {
@@ -474,8 +607,14 @@ function localLink(view, rawHref) {
   const name = segments.at(-1);
   if (!name) return;
   const type = extensions.get(name.includes('.') ? name.split('.').at(-1).toLowerCase() : '');
-  if (type) openDocument(entriesByPath.get(path) ?? { name, path, type });
-  else window.open(`/files/${segments.map(encodeURIComponent).join('/')}`, '_blank', 'noopener');
+  const entry = { name, path, type, root, rootName, rootKey };
+  if (type) openDocument(entriesByPath.get(documentKey(entry)) ?? entry);
+  else {
+    const params = new URLSearchParams();
+    const directory = rootKey ?? root;
+    if (directory !== undefined) params.set('root', directory);
+    window.open(`/files/${segments.map(encodeURIComponent).join('/')}${params.size ? `?${params}` : ''}`, '_blank', 'noopener');
+  }
 }
 
 window.addEventListener('message', (event) => {
@@ -492,8 +631,14 @@ window.addEventListener('message', (event) => {
     }
     return;
   }
-  if (view.entry.type !== 'markdown' || event.origin !== location.origin) return;
+  if (event.origin !== location.origin) return;
   const { command, args } = event.data;
+  if (current === view && command === '__serverAppShortcut') {
+    if (args?.[0] === 'open-file-picker') document.dispatchEvent(new CustomEvent('document-search-request'));
+    else if (args?.[0] === 'close-tab') closeView(view);
+    return;
+  }
+  if (view.entry.type !== 'markdown') return;
   if (command === 'webviewFinishLoading') {
     if (!view.absolutePath && typeof args?.[0]?.uri === 'string') view.absolutePath = args[0].uri;
     view.markdownReady = true;
@@ -504,10 +649,6 @@ window.addEventListener('message', (event) => {
     void postMarkdown(view, command, args[1]);
   } else if (current === view && command === 'clickTagA' && typeof args?.[0]?.href === 'string') {
     try { localLink(view, args[0].href); } catch { setViewStatus(view, '无法打开此链接。', 'error'); }
-  } else if (current === view && command === '__serverAppShortcut' && args?.[0] === 'open-file-picker') {
-    document.dispatchEvent(new CustomEvent('document-search-request'));
-  } else if (current === view && command === '__serverAppShortcut' && args?.[0] === 'close-tab') {
-    closeView(view);
   }
 });
 
@@ -580,5 +721,6 @@ tree.addEventListener('keydown', (event) => {
   event.preventDefault();
 });
 
+setupSidebarSplitter();
 showRecentDocuments();
 refreshTree();

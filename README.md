@@ -1,32 +1,48 @@
 # Crossnote Docs Server
 
-在 Windows 或 Linux 上启动一个本地文档站点，用浏览器直接打开指定目录。左侧目录树统一访问 Markdown、PDF 和 Word，右侧按文件类型显示内容。
+在 Windows 或 Linux 上启动文档服务，在浏览器中打开指定目录。可以同时添加多个目录，并在整个文档库中查找文件。
 
 | 文件类型 | 浏览器中的操作 |
 | --- | --- |
 | Markdown (`.md`、`.markdown`、`.mdx`) | 使用和 Markdown Preview Enhanced 相同的 Crossnote 预览，显示 Mermaid、标题目录和相对路径图片。编辑后保存回原文件。 |
 | PDF (`.pdf`) | 使用浏览器的 PDF 查看器在页面内阅读。 |
 | Word (`.docx`) | 使用 `docx-preview` 阅读。字体、复杂表格和分页可能和桌面 Word 有差异。 |
+| JSON (`.json`) | 格式化和查看原文，可切换自动换行。 |
+| XMind (`.xmind`) | 查看思维导图，可切换工作表、折叠分支和缩放。支持 `content.json` 和 XMind 8 的 `content.xml` 文档。 |
 
 ## 启动
 
-需要 Node.js 22 或更高版本。先在项目根目录安装依赖，再指定要浏览的文档目录。
+需要 Node.js 22 或更高版本。首次安装或升级到 0.2.0 时，在项目根目录运行 `npm install`，Windows PowerShell 可用 `npm.cmd install`。本次升级增加了 YAML 解析依赖。
 
-Windows PowerShell
+### Windows 管理界面
 
-```powershell
-npm.cmd install
-npm.cmd start -- 'D:\Docs' --port 8080
-```
+双击 `windows/start.cmd`。在窗口内选择要监听的目录，填写监听 IP 和端口，然后启动服务。界面可停止服务、增删目录、打开浏览器和查看服务日志。修改配置后点击「保存并应用」，运行中的服务会短暂重启。关闭窗口会停止由该窗口启动的服务。
 
-Linux
+配置默认保存在 `%LOCALAPPDATA%\CrossnoteDocsServer\config.yaml`。也可以从命令行运行 `windows\start.cmd "C:\path\config.yaml"` 使用已有的配置文件。
+
+### Linux 命令行和 YAML
+
+可以传入一个或多个文档目录：
 
 ```bash
-npm install
-npm start -- /srv/docs --port 8080
+npm start -- /srv/docs /srv/manuals --port 8080
 ```
 
-用浏览器打开 [http://127.0.0.1:8080](http://127.0.0.1:8080)。路径含空格时，用引号括起来。先用示例文档试跑，可以把上面命令中的文档路径替换为 `./examples`。
+也可从 `config.example.yaml` 复制一份，修改监听和目录。例如在 `config.yaml` 中写入：
+
+```yaml
+host: 192.168.1.179
+port: 8080
+directories:
+  - /srv/docs
+  - /srv/manuals
+```
+
+```bash
+npm start -- --config ./config.yaml
+```
+
+YAML 中的相对路径以配置文件所在目录为基准。命令行的 `--host` 和 `--port` 覆盖 YAML 设置，命令行目录会追加到 YAML 列表中。只在本机试跑时，可以用 `npm start -- ./examples` 后打开 [http://127.0.0.1:8080](http://127.0.0.1:8080)。
 
 ## 通过 Linux 服务器 IP 访问
 
@@ -40,7 +56,9 @@ npm start -- /srv/docs --host 192.168.1.179 --port 8080
 
 ## 浏览和编辑文档
 
-在顶部点击「查找文件」或按 `Ctrl+P`（macOS 为 `⌘P`）。按文件名或相对路径查找 Markdown、PDF 和 DOCX，未展开的子目录也会匹配。用方向键选择结果，按 Enter 打开。打开多个文件后，可以在顶部标签之间切换或通过 `×` 关闭。
+把鼠标移到左侧文件树与阅读区之间的分隔线，按住左右拖动即可调整宽度。键盘聚焦分隔线后，也可以按左右键调整。宽度保存在当前浏览器。
+
+在顶部点击「查找文件」或按 `Ctrl+P`（macOS 为 `⌘P`）。按文件名或相对路径查找，未展开的子目录也会匹配。多目录的查找结果显示所属目录。用方向键选择结果，按 Enter 打开。打开多个文件后，可以在顶部标签之间切换或通过 `×` 关闭。
 
 首页显示最近打开的文件和可用快捷键。最近记录保存在当前浏览器，点选后可以重新打开。按 `Alt+W` 可以关闭当前标签。
 

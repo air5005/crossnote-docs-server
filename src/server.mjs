@@ -1,9 +1,11 @@
+import { createHash } from 'node:crypto';
 import { stat } from 'node:fs/promises';
 import { createServer, request as httpRequest } from 'node:http';
+import path from 'node:path';
 import { buffer } from 'node:stream/consumers';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
-import { createSearchIndex, docxType, HttpError, listDirectory, pdfType, resolveDocument, sendFile } from './files.mjs';
+import { createSearchIndex, docxType, HttpError, listDirectory, pdfType, resolveDocument, searchLimit, sendFile } from './files.mjs';
 
 const publicFiles = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
@@ -13,6 +15,14 @@ const publicFiles = new Map([
   ['/styles.css', ['styles.css', 'text/css; charset=utf-8']],
   ['/docx.html', ['docx.html', 'text/html; charset=utf-8']],
   ['/docx.js', ['docx.js', 'text/javascript; charset=utf-8']],
+  ['/formats.html', ['formats.html', 'text/html; charset=utf-8']],
+  ['/formats.mjs', ['formats.mjs', 'text/javascript; charset=utf-8']],
+  ['/formats.css', ['formats.css', 'text/css; charset=utf-8']],
+]);
+
+const previewFormats = new Map([
+  ['json', { contentType: 'application/json; charset=utf-8', maxSize: 16 * 1024 * 1024 }],
+  ['xmind', { contentType: 'application/vnd.xmind.workbook', maxSize: 32 * 1024 * 1024 }],
 ]);
 
 const docxPolicy = [
@@ -119,9 +129,49 @@ async function getFile(root, relativePath, expectedType) {
   return file;
 }
 
-export function createDocumentServer({ root, upstream, vendors }) {
-  const searchIndex = createSearchIndex(root);
-  void searchIndex.refresh().catch((error) => console.error('文件索引初始化失败', error));
+function createMounts(directories) {
+  const names = directories.map((directory) => path.basename(directory) || path.parse(directory).root);
+  return directories.map((directory, index) => {
+    const id = String(index);
+    const normalized = process.platform === 'win32' ? directory.toLowerCase() : directory;
+    const key = createHash('sha256').update(normalized).digest('hex').slice(0, 16);
+    const duplicateName = names.indexOf(names[index]) !== names.lastIndexOf(names[index]);
+    const name = duplicateName ? `${names[index]} (${index + 1})` : names[index];
+    const search = createSearchIndex(directory);
+    void search.refresh().catch((error) => console.error('文件索引初始化失败', error));
+    return { directory, info: { id, key, name }, search };
+  });
+}
+
+function mountEntry(entry, { id, key, name }) {
+  return { ...entry, root: id, rootKey: key, rootName: name };
+}
+
+async function searchMounts(mounts, query) {
+  const results = await Promise.allSettled(mounts.map(async ({ info, search }) => {
+    const result = await search.search(query);
+    return { ...result, entries: result.entries.map((entry) => mountEntry(entry, info)) };
+  }));
+  const entries = [];
+  let hasMore = false;
+  let available = false;
+  for (const result of results) {
+    if (result.status === 'rejected') continue;
+    available = true;
+    hasMore ||= result.value.hasMore || entries.length + result.value.entries.length > searchLimit;
+    entries.push(...result.value.entries.slice(0, searchLimit - entries.length));
+  }
+  if (!available) throw results[0].reason;
+  return { entries, hasMore };
+}
+
+export function createDocumentServer({ root, roots = [root], upstream, vendors }) {
+  if (!Array.isArray(roots) || !roots.length || roots.some((directory) => typeof directory !== 'string' || !path.isAbsolute(directory))) {
+    throw new Error('至少需要一个绝对文档目录');
+  }
+  const mounts = createMounts(roots);
+  const byId = new Map(mounts.flatMap((mount) => [[mount.info.id, mount], [mount.info.key, mount]]));
+  const allRoots = mounts.map((mount) => mount.info);
   const server = createServer(async (request, response) => {
     response.setHeader('X-Content-Type-Options', 'nosniff');
     response.setHeader('Referrer-Policy', 'same-origin');
@@ -135,15 +185,29 @@ export function createDocumentServer({ root, upstream, vendors }) {
       if (url.origin !== expectedOrigin) throw new HttpError(400, '请求地址无效');
       const { pathname } = url;
       const relativePath = url.searchParams.get('path');
+      const rootId = url.searchParams.get('root');
+      const mount = rootId === null ? mounts[0] : byId.get(rootId);
+      if (!mount) throw new HttpError(404, '文档目录不存在');
+      const directory = mount.directory;
       const get = request.method === 'GET';
       const read = get || request.method === 'HEAD';
 
       if (get && pathname === '/api/tree') {
-        respondJSON(response, 200, await listDirectory(root, relativePath ?? ''));
+        const tree = await listDirectory(directory, relativePath ?? '').catch((error) => {
+          // The root picker still needs to load if the first mounted drive goes offline.
+          const unavailable = [403, 404].includes(error.status) ||
+            ['EACCES', 'EPERM', 'ENOENT', 'ENOTDIR'].includes(error.code);
+          if (rootId === null && !relativePath && mounts.length > 1 && unavailable) {
+            return { entries: [] };
+          }
+          throw error;
+        });
+        const entries = tree.entries.map((entry) => mountEntry(entry, mount.info));
+        respondJSON(response, 200, rootId === null ? { entries, roots: allRoots } : { entries });
         return;
       }
       if (get && pathname === '/api/search') {
-        const results = await searchIndex.search(url.searchParams.get('q') ?? '');
+        const results = await searchMounts(rootId === null ? mounts : [mount], url.searchParams.get('q') ?? '');
         if (!response.destroyed) {
           response.setHeader('Cache-Control', 'no-store');
           respondJSON(response, 200, results);
@@ -151,19 +215,20 @@ export function createDocumentServer({ root, upstream, vendors }) {
         return;
       }
       if (request.method === 'POST' && pathname === '/api/search/refresh') {
-        await searchIndex.refresh();
+        const requested = rootId === null ? mounts : [mount];
+        await Promise.all(requested.map(({ search }) => search.refresh()));
         if (!response.destroyed) response.writeHead(204).end();
         return;
       }
       if (get && pathname === '/view/markdown') {
-        const file = await getFile(root, relativePath, 'markdown');
+        const file = await getFile(directory, relativePath, 'markdown');
         await proxy(request, response, upstream, `/preview?${new URLSearchParams({ file: file.absolutePath })}`, {
           transformHTML: enablePreviewEditor,
         });
         return;
       }
       if (request.method === 'POST' && pathname === '/api/markdown') {
-        const file = await getFile(root, relativePath, 'markdown');
+        const file = await getFile(directory, relativePath, 'markdown');
         const input = await readJSON(request);
         let args;
         if (input?.command === 'refreshPreview') args = [file.absolutePath];
@@ -181,15 +246,24 @@ export function createDocumentServer({ root, upstream, vendors }) {
       }
       if (get && pathname.startsWith('/files/')) {
         const attachment = decodeAttachmentPath(pathname);
-        await getFile(root, attachment);
+        await getFile(directory, attachment);
         const encoded = attachment.split('/').map(encodeURIComponent).join('/');
-        await proxy(request, response, upstream, `/files/${encoded}`);
+        const query = mounts.length > 1 ? `?root=${mount.info.id}` : '';
+        await proxy(request, response, upstream, `/files/${encoded}${query}`);
         return;
       }
       if (read && (pathname === '/view/pdf' || pathname === '/api/document')) {
         const pdf = pathname === '/view/pdf';
-        const file = await getFile(root, relativePath, pdf ? 'pdf' : 'docx');
+        const file = await getFile(directory, relativePath, pdf ? 'pdf' : 'docx');
         await sendFile(request, response, file, pdf ? pdfType : docxType, { 'Content-Disposition': 'inline' });
+        return;
+      }
+      if (read && pathname === '/api/format') {
+        const file = await getFile(directory, relativePath);
+        const format = previewFormats.get(file.type);
+        if (!format) throw new HttpError(404, '文件不存在');
+        if (file.info.size > format.maxSize) throw new HttpError(413, '文件超过预览大小限制');
+        await sendFile(request, response, file, format.contentType, { 'Cache-Control': 'no-cache' });
         return;
       }
       const vendor = vendors.get(pathname);
