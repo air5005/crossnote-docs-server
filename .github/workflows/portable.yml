@@ -60,3 +60,44 @@ jobs:
           path: dist/${{ env.PACKAGE_NAME }}.${{ matrix.extension }}
           if-no-files-found: error
           compression-level: 0
+
+  release-1-0-1:
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      github.event.before == 'e3cf6cdeab0df8b4b60145aaa73330397dcc3c9e' &&
+      github.event.head_commit.message == 'Release v1.0.1'
+    needs: portable
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency: release-v1.0.1
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: crossnote-docs-server-*-x64
+          merge-multiple: true
+          path: release-assets
+      - name: Publish v1.0.1 with both portable packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          windows=release-assets/crossnote-docs-server-windows-x64.zip
+          linux=release-assets/crossnote-docs-server-linux-x64.tar.gz
+          test -s "$windows"
+          test -s "$linux"
+          if ! gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
+              -f ref=refs/tags/v1.0.1 -f "sha=$GITHUB_SHA" >/dev/null; then
+            test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v1.0.1" --jq .object.sha)" = "$GITHUB_SHA"
+          fi
+          gh release create v1.0.1 "$windows" "$linux" \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --title 'Crossnote Docs Server v1.0.1' \
+            --notes-file - <<'NOTES'
+          本次发布提供 Windows 和 Linux x64 便携包，内置 Node.js 和运行依赖。
+
+          - **Windows** 解压 ZIP，双击 `CrossnoteDocs.exe`。管理界面直接打开，后台服务没有控制台窗口，也可以最小化到托盘继续运行。
+          - **Linux** 解压 tar.gz，运行 `./start.sh /srv/docs`，或运行 `./start.sh --config ./config.yaml` 使用 YAML 配置。
+          - 两个平台均通过项目测试、便携包启动和 Markdown 预览检查。
+          NOTES
