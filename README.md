@@ -129,7 +129,7 @@ npm start -- "./Project Docs" ./manuals --port 8081
 
 ## 接入远程文档
 
-SSH 节点功能在 `v1.0.5` 之后加入。使用该标签的发布包时，可查阅对应版本的说明。要试用当前 `main`，可下载成功的 Actions 构建中的 Windows x64 或 Lite 产物，也可从源码启动 Windows 管理窗口。[v1.0.5 使用说明](https://github.com/air5005/crossnote-docs-server/blob/v1.0.5/README.md) · [Actions 构建](https://github.com/air5005/crossnote-docs-server/actions/workflows/portable.yml)
+从 `v1.0.6` 起，可以在 Windows 管理窗口接入 SSH 节点。下载 Windows x64 便携包，解压后打开 `CrossnoteDocs.exe` 即可开始配置。[下载 v1.0.6](https://github.com/air5005/crossnote-docs-server/releases/tag/v1.0.6)
 
 Windows 管理窗口可以通过 SSH 把远程目录接入当前文档库。支持 Linux x64、Linux ARM64、macOS Intel 和 macOS Apple Silicon。远端需要已经启用 SSH 密码登录、SFTP、远程命令执行和 SSH TCP 转发。使用能读取目标目录且主目录可写的普通账号即可。macOS 上需要开启「远程登录」，受隐私保护的目录还需要对应的系统权限。
 
@@ -213,7 +213,7 @@ npm.cmd run build:remote-node
 `npm test` 检查文件树、预览、SSH 节点和配置迁移，并在 Windows 上测试 DPAPI 密码保存与重连。Go 节点测试可在 `remote-node/` 下运行 `go test ./...`。推送打包相关改动到 `main` 后，Actions 会构建并提供测试用产物。发布正式下载包时按以下步骤操作。
 
 1. 更新 `package.json` 的 `version`，提交并推送到 `main`。
-2. 从包含该版本和发布工作流的提交创建匹配标签，例如 `1.0.5` 对应 `v1.0.5`。从 GitHub 网页或使用个人账号认证的 GitHub CLI 发布 Release。
+2. 从包含该版本和发布工作流的提交创建匹配标签，例如 `1.0.6` 对应 `v1.0.6`。从 GitHub 网页或使用个人账号认证的 GitHub CLI 发布 Release。
 3. GitHub Actions 从标签对应的提交构建和测试 Windows x64、Linux x64、macOS 通用版及 Lite 包，然后把四个下载包附加到该 Release 的 Assets。可在 [Actions](https://github.com/air5005/crossnote-docs-server/actions) 查看进度，或手动运行 `Build portable packages` 验证打包。
 
 公开仓库使用 GitHub 标准托管运行器，构建免费。Actions 中转产物保留 1 天，Release 下载包单独保存。若仓库启用不可变 Release，须在草稿阶段添加附件后再发布。[GitHub Release 管理说明](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository)
