@@ -34,6 +34,10 @@ button:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--focus)
 .sidebar-resizing iframe { pointer-events: none; }
 .sidebar-heading { display: flex; align-items: center; justify-content: space-between; padding: 17px 16px 10px; }
 .sidebar-heading h2 { font-size: .92rem; margin: 0; }
+.source-filter { display: flex; flex: none; gap: 3px; margin: 0 12px 9px; padding: 3px; background: #e6ede8; border-radius: 8px; }
+.source-filter button { flex: 1 1 0; min-width: 0; padding: 5px 2px; border: 0; border-radius: 5px; background: transparent; color: #4d6158; font-size: .8rem; }
+.source-filter button:hover { background: #d8e5dc; }
+.source-filter button[aria-pressed="true"] { background: var(--primary); color: #fff; font-weight: 650; }
 .toolbar-button { border: 1px solid var(--border); background: transparent; border-radius: 7px; padding: 5px 9px; font-size: .77rem; line-height: 1.25; }
 .toolbar-button:hover { background: #e2ede7; }
 #file-tree { overflow: auto; padding: 0 8px 10px; }
@@ -43,8 +47,9 @@ button:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--focus)
 .tree-row { width: 100%; display: flex; align-items: center; gap: 7px; margin: 1px 0; padding: 6px 8px; min-height: 34px; border-radius: 6px; background: transparent; border: 0; text-align: left; line-height: 1.3; }
 .tree-row:hover { background: #e6efe9; }
 .tree-root { font-weight: 700; }
-.tree-remote-state { flex: none; font-size: .72rem; font-weight: 500; color: #316749; }
-.tree-remote-state[data-offline="true"] { color: #886024; }
+.tree-source { flex: none; padding: 2px 6px; border-radius: 4px; font-size: .69rem; font-weight: 500; color: #53616a; background: #e5eaed; }
+.tree-source[data-source="remote"] { color: #13644f; background: #d9eee3; }
+.tree-source[data-offline="true"] { color: #785119; background: #f5ead8; }
 .tree-row[aria-current="true"] { background: #dcebe1; color: #0a5549; font-weight: 700; }
 .file-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .85rem; }
 .tree-icon { display: inline-grid; font-size: .69rem; place-items: center; min-width: 23px; height: 21px; font-weight: 700; border-radius: 4px; color: #2e5d51; background: #e1ece5; }

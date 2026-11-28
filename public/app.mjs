@@ -1,5 +1,7 @@
 const tree = document.querySelector('#file-tree');
 const treeMessage = document.querySelector('#tree-message');
+const sourceFilter = document.querySelector('#source-filter');
+const sourceStorageKey = 'crossnote-docs-server.tree-source';
 const status = document.querySelector('#status');
 const folders = document.querySelector('#folders');
 const toggleFolders = document.querySelector('#toggle-folders');
@@ -32,6 +34,7 @@ let revealRevision = 0;
 let eventsConnected = false;
 let nextTabId = 0;
 let roots = [];
+let selectedSource = 'all';
 let rootMetadataLoaded = false;
 let recentPaths = readRecentPaths();
 
@@ -247,13 +250,14 @@ function treeRow(entry) {
   name.className = 'file-name';
   name.textContent = entry.name;
   button.append(icon, name);
-  if (entry.sourceRoot && entry.remote) {
+  if (entry.sourceRoot) {
     const state = document.createElement('span');
-    state.className = 'tree-remote-state';
-    state.dataset.offline = String(!entry.online);
-    state.textContent = entry.online ? '远端' : '离线';
+    state.className = 'tree-source';
+    state.dataset.source = entry.remote ? 'remote' : 'local';
+    state.dataset.offline = String(entry.remote === true && !entry.online);
+    state.textContent = entry.remote ? (entry.online ? '远端' : '远端 · 离线') : '本地';
     button.append(state);
-    button.title = entry.online ? entry.name : entry.name + '（离线）';
+    button.title = entry.name + '（' + state.textContent + '）';
   }
   item.append(button);
 
@@ -292,6 +296,34 @@ function showRootFolders() {
   return roots.length > 1 || roots[0]?.remote === true;
 }
 
+function matchesSource(source) {
+  return selectedSource === 'all' || source === selectedSource;
+}
+
+function filterRootRows() {
+  const list = tree.firstElementChild;
+  if (!list?.dataset.loaded) return;
+  let visible = 0;
+  for (const row of list.children) {
+    row.hidden = !matchesSource(row.dataset.source);
+    if (!row.hidden) visible++;
+  }
+  const hasSource = roots.some((root) => matchesSource(root.remote ? 'remote' : 'local'));
+  treeMessage.textContent = hasSource || selectedSource === 'all' ? '该目录没有可查看的文件。' :
+    selectedSource === 'local' ? '尚未添加本地目录。' : '尚未添加远端节点。';
+  treeMessage.hidden = visible > 0;
+}
+
+function selectSource(source) {
+  selectedSource = source;
+  for (const button of sourceFilter.querySelectorAll('button')) {
+    button.setAttribute('aria-pressed', String(button.dataset.source === source));
+  }
+  filterRootRows();
+  tree.style.removeProperty('--tree-reveal-space');
+  void revealCurrentFile();
+}
+
 async function readTree(directory, container, signal) {
   const isRoot = !directory;
   container.setAttribute('aria-busy', 'true');
@@ -310,11 +342,15 @@ async function readTree(directory, container, signal) {
         type: 'directory', path: '', root: id, rootKey: key, name, remote, online, sourceRoot: true,
       }))
       : entries.filter((entry) => Object.hasOwn(icons, entry.type));
-    container.replaceChildren(...supportedEntries.map(treeRow));
+    const rows = supportedEntries.map((entry) => {
+      const row = treeRow(entry);
+      if (isRoot) row.dataset.source = entry.remote ? 'remote' : 'local';
+      return row;
+    });
+    container.replaceChildren(...rows);
     container.dataset.loaded = 'true';
     if (isRoot) {
-      treeMessage.textContent = '该目录没有可查看的文件。';
-      treeMessage.hidden = supportedEntries.length > 0;
+      filterRootRows();
     } else if (!supportedEntries.length) {
       directoryMessage(container, '没有可查看的文件。');
     }
@@ -364,7 +400,7 @@ async function revealCurrentFile() {
   await loadTree(null, container, signal);
   if (!isCurrent()) return;
   const file = resolveEntryRoot(entry);
-  if (!file) return;
+  if (!file || !matchesSource(file.remote ? 'remote' : 'local')) return;
 
   const parts = file.path.split('/');
   const paths = parts.slice(0, -1).map((_, index) => parts.slice(0, index + 1).join('/'));
@@ -818,6 +854,18 @@ tree.addEventListener('keydown', (event) => {
 });
 
 setupSidebarSplitter();
+try {
+  const preference = localStorage.getItem(sourceStorageKey);
+  if (['local', 'remote'].includes(preference)) selectSource(preference);
+} catch {
+  // Storage is optional.
+}
+sourceFilter.addEventListener('click', (event) => {
+  const button = event.target.closest('button[data-source]');
+  if (!button || button.dataset.source === selectedSource) return;
+  selectSource(button.dataset.source);
+  try { localStorage.setItem(sourceStorageKey, selectedSource); } catch { /* Session-only selection. */ }
+});
 showRecentDocuments();
 refreshTree();
 

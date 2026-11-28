@@ -25,6 +25,11 @@
           <h2>文件</h2>
           <button id="refresh-folders" class="toolbar-button" type="button" title="刷新文件列表">刷新</button>
         </div>
+        <div id="source-filter" class="source-filter" role="group" aria-label="按文件来源筛选">
+          <button type="button" data-source="all" aria-pressed="true" aria-controls="file-tree">全部</button>
+          <button type="button" data-source="local" aria-pressed="false" aria-controls="file-tree">本地</button>
+          <button type="button" data-source="remote" aria-pressed="false" aria-controls="file-tree">远端</button>
+        </div>
         <nav id="file-tree" aria-label="文件列表" aria-busy="true"></nav>
         <p id="tree-message" class="tree-message" role="status">正在读取目录…</p>
       </aside>
