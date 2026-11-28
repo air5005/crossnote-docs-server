@@ -1,6 +1,6 @@
 # Crossnote Docs Server
 
-把本地目录和远程 Linux、Mac 文档汇入同一个文档库，在浏览器里浏览文件树、按文件名或路径查找，并打开多个文档标签。本地 Markdown 使用 Crossnote 渲染，可在浏览器中编辑并保存回磁盘。远程文档支持只读预览。PDF、Word、Excel、JSON、JSON Lines 和 XMind 可在同一页面预览。
+把文档目录变成可搜索的浏览器文档库。Windows 管理窗口还能通过 SSH 接入多台 Linux 或 Mac 上的目录，在同一个页面浏览本地和远端文件。本地 Markdown 可以编辑并保存回磁盘，远端文档支持只读预览。PDF、Word、Excel、JSON、JSON Lines 和 XMind 也可以在文档标签中打开。
 
 - [支持的文件](#支持的文件)
 - [按平台启动](#按平台启动)
@@ -15,7 +15,7 @@
 
 | 文件类型 | 浏览器中的操作与限制 |
 | --- | --- |
-| Markdown（`.md`、`.markdown`、`.mdx`） | 使用与 Markdown Preview Enhanced 相同的 Crossnote 预览引擎，支持 Mermaid、标题目录和相对路径图片。编辑后可写回原文件。 |
+| Markdown（`.md`、`.markdown`、`.mdx`） | 本地文件使用 Crossnote，支持 Mermaid、标题目录、相对路径图片和编辑保存。远端文件支持只读 Markdown、表格、标题链接和位图附件，Mermaid 以代码块显示。 |
 | PDF（`.pdf`） | 在页面内使用浏览器的 PDF 查看器阅读。 |
 | Word（`.docx`） | 可切换「适应宽度」和「原始大小」，按标题级别在目录中跳转。字体、复杂表格和分页可能与桌面 Word 有差异。旧版 `.doc` 可先转换为 DOCX 或 PDF。 |
 | Excel（`.xlsx`） | 只读查看工作表和单元格，支持切换工作表、按行和列翻页。文件大小上限为 16 MiB。旧版 `.xls` 可先另存为 XLSX。 |
@@ -129,24 +129,42 @@ npm start -- "./Project Docs" ./manuals --port 8081
 
 ## 接入远程文档
 
+SSH 节点功能在 `v1.0.5` 之后加入。使用该标签的发布包时，可查阅对应版本的说明。要试用当前 `main`，可下载成功的 Actions 构建中的 Windows x64 或 Lite 产物，也可从源码启动 Windows 管理窗口。[v1.0.5 使用说明](https://github.com/air5005/crossnote-docs-server/blob/v1.0.5/README.md) · [Actions 构建](https://github.com/air5005/crossnote-docs-server/actions/workflows/portable.yml)
+
 Windows 管理窗口可以通过 SSH 把远程目录接入当前文档库。支持 Linux x64、Linux ARM64、macOS Intel 和 macOS Apple Silicon。远端需要已经启用 SSH 密码登录、SFTP、远程命令执行和 SSH TCP 转发。使用能读取目标目录且主目录可写的普通账号即可。macOS 上需要开启「远程登录」，受隐私保护的目录还需要对应的系统权限。
+
+Windows 便携版和 Lite 包均已内置四种架构的节点程序。便携版解压即可启动，Lite 需先安装 Node.js 和项目依赖。从源码启动时，请在 Windows 安装 Node.js 22 或更高版本和 Go 1.25 或更高版本，然后在项目根目录运行以下命令。
+
+```powershell
+npm.cmd install --omit=dev
+npm.cmd run build:remote-node
+.\windows\start.cmd
+```
 
 1. 在现有 Windows 管理窗口点「启动服务」，等状态变为「运行中」，再打开「远程节点」。
 2. 填写显示名称、IP、SSH 端口（通常是 `22`）、用户名和密码。输入远程文档的绝对路径，例如 Linux 上的 `/srv/docs` 或 macOS 上的 `/Users/alex/Documents`，点「添加目录」加入列表。一个节点可添加多个目录。
 3. 点「部署并连接」。首次连接时，将显示的 SHA256 指纹与服务器管理员通过可信渠道提供的值核对，一致后确认。管理端随后识别系统和 CPU、通过 SFTP 上传 Go 节点并启动。
-4. 点「打开文档库」。在文件树的「全部」或「远端」视图里，远程目录按服务器 IP 分组。点击 IP 可收起或展开这台服务器的所有挂载目录。远程目录也参与「查找文件」。已打开页面会在短时间内同步节点状态，也可以点「刷新」。远程文档只读，支持 Markdown、PDF、Word、Excel、JSON、JSON Lines 和 XMind。远程 Markdown 支持标准 Markdown、表格、标题链接和常见位图附件。Mermaid 在远程 Markdown 中显示为代码块。
+4. 点「打开文档库」。在文件树的「全部」或「远端」视图里，远程目录按服务器 IP 分组。点击 IP 可收起或展开这台服务器的所有挂载目录。在「查找文件」中选择远端文件会打开只读预览。已打开的页面会定期同步节点状态，也可以点「刷新」。
 
 节点只监听远端回环地址，文件流经 SSH 隧道返回。无需 SMB、远程管理窗口、Node.js 或额外入站端口。浏览和管理目录会复用当前连接。使用局域网监听地址时，能打开该文档库的访问者也能读取已接入的远程文档。
 
-连接成功后，节点自动写入主窗口「配置文件」所指 YAML 的 `remoteNodes` 列表。`host`、`port`、`username` 和 `fingerprint` 记录 SSH 连接信息，`roots` 记录各挂载的路径和标识。`passwordEncrypted` 保存 Windows DPAPI 为当前用户加密的密码。重启后选中节点，看到「密码已保存」即可直接点「重新连接」。更换密码或迁移到另一台电脑、另一个 Windows 账户时，在密码框输入新密码并成功连接一次，即可更新密文。
+### 配置、重连和迁移
+
+连接成功后，节点自动写入主窗口「配置文件」所指 YAML 的 `remoteNodes` 列表。`host`、`port`、`username` 和 `fingerprint` 记录 SSH 连接信息，`roots` 记录各挂载的路径和标识。`passwordEncrypted` 保存 Windows DPAPI 为当前用户加密的密码。
+
+| 密码框旁的提示 | 如何操作 |
+| --- | --- |
+| 已连接，无需重输 | 直接浏览、添加或修改挂载目录。框内的 `******` 是固定的状态提示。 |
+| 密码已保存，可直接重新连接 | 本地服务重启或节点已断开，点「重新连接」即可。 |
+| 已保存的密码不可用，请输入新密码 | 在密码框输入当前 SSH 密码，成功连接后会更新 YAML 中的密文。把配置复制到另一台电脑或另一个 Windows 账户后，也需要这样做一次。 |
 
 从旧版升级时，如果 YAML 中还没有 `remoteNodes`，服务会自动导入同目录的 `<配置文件名>.remote.json`，保留节点指纹和目录标识。旧文件保留作备份。旧版没有记录密码，升级后的首次连接需要输入一次。要切换整套配置，在主窗口选择对应的 YAML，点「保存并应用」。
+
+### 管理挂载目录
 
 在「远程节点」选中节点，可添加目录，或选中列表内的路径进行修改、移除，最后点「保存目录」统一应用。在线节点会先检查整组路径均可访问，再更新文档库。离线时可以先保存，在下次连接时验证路径。移除目录只影响文档库中的挂载。
 
 在线节点会根据 SSH 账号能看到的远程文件夹补全路径。例如输入 `/home/y` 后，可用方向键和 Enter 选择候选，继续输入 `/` 可查看下一级。离线节点可以用已保存的密码点「浏览目录…」。新建节点先填好 SSH 凭据。首次浏览成功后，继续输入也会出现候选。
-
-从源码运行 Windows 管理器时，先安装 Go 1.25 或更高版本并执行 `npm.cmd run build:remote-node`，再启动管理窗口。Windows 便携版和 Lite 包已内置四种节点二进制，使用这些包部署时远端和本机都无需安装 Go。
 
 ## 浏览和编辑文档
 
@@ -190,9 +208,9 @@ Windows 管理窗口可以通过 SSH 把远程目录接入当前文档库。支�
 
 ## 构建与发布
 
-维护者可在对应平台用 Node.js 22 或更高版本执行 `npm install --omit=dev`，再用 `npm run package:portable` 生成 `dist/` 下的当前平台便携目录。Windows 需系统的 .NET Framework C# 编译器。如果 Node.js 安装目录缺少发行包的 `LICENSE`，用 `npm run package:portable -- --node-license <对应版本的 LICENSE 路径>` 指定。macOS 本地打包生成当前架构的目录，发布工作流负责把两种架构合为一个通用包。
+维护者可在对应平台用 Node.js 22 或更高版本执行 `npm install --omit=dev`，再用 `npm run package:portable` 生成 `dist/` 下的当前平台便携目录。Windows 需系统的 .NET Framework C# 编译器构建启动器，以及 Go 1.25 或更高版本交叉编译四种远程节点程序。如果 Node.js 安装目录缺少发行包的 `LICENSE`，用 `npm run package:portable -- --node-license <对应版本的 LICENSE 路径>` 指定。macOS 本地打包生成当前架构的目录，发布工作流负责把两种架构合为一个通用包。
 
-`npm test` 用模拟 Crossnote 服务检查文件树、查找、Markdown 编辑桥接、PDF 分段读取和服务器 IP 访问等行为。实际渲染可在浏览器里打开示例 Markdown 检查。
+`npm test` 检查文件树、预览、SSH 节点和配置迁移，并在 Windows 上测试 DPAPI 密码保存与重连。Go 节点测试可在 `remote-node/` 下运行 `go test ./...`。推送打包相关改动到 `main` 后，Actions 会构建并提供测试用产物。发布正式下载包时按以下步骤操作。
 
 1. 更新 `package.json` 的 `version`，提交并推送到 `main`。
 2. 从包含该版本和发布工作流的提交创建匹配标签，例如 `1.0.5` 对应 `v1.0.5`。从 GitHub 网页或使用个人账号认证的 GitHub CLI 发布 Release。

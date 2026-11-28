@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { readFile } from 'node:fs/promises';
+import { readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 
@@ -9,14 +11,26 @@ const directory = process.argv[2];
 if (!directory) throw new Error('Usage: node scripts/smoke-portable.mjs <portable-directory>');
 const root = path.resolve(directory);
 const windows = process.platform === 'win32';
+const executable = path.join(root, windows ? 'runtime/node.exe' : 'start.sh');
+const args = windows ? ['src/index.mjs', 'examples', '--port', '0'] : ['examples', '--port', '0'];
+const mountId = randomUUID();
+const configPath = path.join(tmpdir(), `crossnote-portable-${mountId}.yaml`);
 if (windows) {
   const launcher = await readFile(path.join(root, 'CrossnoteDocs.exe'));
   const peOffset = launcher.readUInt32LE(0x3c);
   assert.equal(launcher.readUInt32LE(peOffset), 0x4550, 'Windows launcher must be a PE executable');
   assert.equal(launcher.readUInt16LE(peOffset + 92), 2, 'Launcher must use the Windows GUI subsystem');
+  for (const file of ['windows/remote-manager.ps1', 'windows/config-cli.mjs', 'config.example.yaml', 'README.md']) {
+    assert.ok((await stat(path.join(root, file))).size > 0, `Windows package is missing ${file}`);
+  }
+  // Start the managed service with a saved, disconnected node. It needs no SSH server.
+  const profile = {
+    id: randomUUID(), name: 'Smoke node', host: '192.0.2.1', port: 22, username: 'reader',
+    fingerprint: 'SHA256:' + 'A'.repeat(43), roots: [{ id: mountId, path: '/docs' }],
+  };
+  await writeFile(configPath, JSON.stringify({ remoteNodes: [profile] }), { flag: 'wx' });
+  args.push('--config', configPath);
 }
-const executable = path.join(root, windows ? 'runtime/node.exe' : 'start.sh');
-const args = windows ? ['src/index.mjs', 'examples', '--port', '0'] : ['examples', '--port', '0'];
 const environment = { ...process.env, CROSSNOTE_MANAGER_STDIN: '1' };
 delete environment.NODE_PATH;
 delete environment.NODE_OPTIONS;
@@ -43,7 +57,13 @@ try {
   const address = (route) => new URL(route, url);
   const tree = await fetch(address('/api/tree'), { signal: AbortSignal.timeout(10_000) });
   assert.equal(tree.status, 200);
-  const { entries } = await tree.json();
+  const { entries, roots } = await tree.json();
+  if (windows) {
+    const remote = roots.find((entry) => entry.id === 'remote:' + mountId);
+    assert.ok(remote?.remote, 'Packaged Windows manager must load remote mounts from its YAML');
+    assert.equal(remote.host, '192.0.2.1');
+    assert.equal(remote.online, false);
+  }
   const note = entries.find((entry) => entry.type === 'markdown');
   assert.ok(note, 'Packaged examples include a Markdown file');
   const preview = await fetch(address(`/view/markdown?${new URLSearchParams({ path: note.path })}`), {
@@ -66,5 +86,6 @@ try {
   } finally {
     clearTimeout(timeout);
     output.close();
+    if (windows) await rm(configPath, { force: true });
   }
 }

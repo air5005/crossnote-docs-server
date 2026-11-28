@@ -8,6 +8,7 @@ on:
     branches: [main]
     paths:
       - .github/workflows/portable.yml
+      - README.md
       - package.json
       - package-lock.json
       - config.example.yaml
@@ -208,7 +209,13 @@ jobs:
             output="$stage/$lite/$relative"
             mkdir -p "$(dirname "$output")"
             unzip -p "$windows" "crossnote-docs-server-windows-x64/$relative" > "$output"
-            test -s "$output"
+            case "$platform" in
+              linux-x64) expected='ELF 64-bit.*x86-64' ;;
+              linux-arm64) expected='ELF 64-bit.*aarch64' ;;
+              macos-x64) expected='Mach-O 64-bit x86_64' ;;
+              macos-arm64) expected='Mach-O 64-bit arm64' ;;
+            esac
+            file -b "$output" | grep -E "$expected"
             chmod 755 "$output"
           done
           test -x "$stage/$lite/crossnote.sh"
