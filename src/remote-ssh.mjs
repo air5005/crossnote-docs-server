@@ -1,9 +1,12 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { request as httpRequest } from 'node:http';
 import { isIP } from 'node:net';
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import ssh2 from 'ssh2';
+import { readRemoteNodes, updateRemoteNodes } from './config.mjs';
+import { protectPassword, unprotectPassword } from './remote-password.mjs';
 
 const { Client } = ssh2;
 const { STATUS_CODE } = ssh2.utils.sftp;
@@ -98,16 +101,20 @@ function hostIdentity({ host, port }) {
   return JSON.stringify([host, port]);
 }
 
-async function loadProfiles(file) {
-  if (!file) return new Map();
+function parseProfiles(rows) {
   try {
-    const value = JSON.parse(await readFile(file, 'utf8'));
-    if (value?.version !== 1 || !Array.isArray(value.profiles)) throw new Error();
+    if (!Array.isArray(rows)) throw new Error();
     const result = new Map();
     const keys = new Map();
     const mountIds = new Set();
-    for (const row of value.profiles) {
+    for (const row of rows) {
       const profile = normalizeProfile(row);
+      if (Object.hasOwn(row, 'password')) throw new Error();
+      if (row.passwordEncrypted !== undefined) {
+        if (typeof row.passwordEncrypted !== 'string' || !row.passwordEncrypted.length ||
+            row.passwordEncrypted.length > 65536) throw new Error();
+        profile.passwordEncrypted = row.passwordEncrypted;
+      }
       if (row.roots === undefined) {
         profile.roots = buildRoots(normalizeDirectories([row.directory]), undefined, profile.id);
       } else {
@@ -126,26 +133,30 @@ async function loadProfiles(file) {
       keys.set(identity, profile.fingerprint);
     }
     return result;
-  } catch (error) {
-    if (error.code === 'ENOENT') return new Map();
+  } catch {
     throw remoteError('REMOTE_CONFIG_INVALID', '无法读取远程文档库配置', 500);
   }
 }
 
-async function saveProfiles(file, profiles) {
-  if (!file) return;
-  const directory = path.dirname(file);
-  const temporary = path.join(directory, '.crossnote-remote-' + randomUUID() + '.tmp');
+async function loadRemoteRows(file) {
+  const current = await readRemoteNodes(file);
+  if (current !== undefined) return current;
+  let sidecar;
   try {
-    await mkdir(directory, { recursive: true });
-    await writeFile(temporary, JSON.stringify({ version: 1, profiles: [...profiles.values()] }, null, 2) + '\n',
-      { mode: 0o600, flag: 'wx' });
-    await rename(temporary, file);
-  } catch {
-    throw remoteError('REMOTE_CONFIG_WRITE_FAILED', '无法保存远程文档库配置', 500);
-  } finally {
-    await rm(temporary, { force: true }).catch(() => {});
+    sidecar = await readFile(file + '.remote.json', 'utf8');
+  } catch (error) {
+    if (error.code === 'ENOENT') return undefined;
+    throw remoteError('REMOTE_CONFIG_INVALID', '无法读取旧版远程节点配置', 500);
   }
+  let legacy;
+  try {
+    const { version, profiles } = JSON.parse(sidecar);
+    if (version !== 1) throw new Error();
+    legacy = [...parseProfiles(profiles).values()];
+  } catch {
+    throw remoteError('REMOTE_CONFIG_INVALID', '旧版远程节点配置无效', 500);
+  }
+  return updateRemoteNodes(file, (rows) => rows === undefined ? legacy : undefined);
 }
 
 function newSession(onClose) {
@@ -587,10 +598,13 @@ async function startAgent(session, roots, binariesDirectory, signal) {
   }
 }
 
-export async function createRemoteRegistry({ configPath, binariesDirectory } = {}) {
-  const file = configPath ? path.resolve(configPath) + '.remote.json' : null;
+export async function createRemoteRegistry({
+  configPath, binariesDirectory, passwordCodec = { protect: protectPassword, unprotect: unprotectPassword },
+} = {}) {
+  const file = configPath ? path.resolve(configPath) : null;
   if (binariesDirectory) binariesDirectory = path.resolve(binariesDirectory);
-  let profiles = await loadProfiles(file);
+  let storedRows = file ? await loadRemoteRows(file) : undefined;
+  let profiles = parseProfiles(storedRows ?? []);
   const sessions = new Map();
   const connections = new Set();
   const shutdown = new AbortController();
@@ -631,10 +645,35 @@ export async function createRemoteRegistry({ configPath, binariesDirectory } = {
     return [...profiles.values()].find((row) => hostIdentity(row) === hostIdentity(profile))?.fingerprint;
   }
 
+  async function saveProfiles(next) {
+    if (file) {
+      try {
+        storedRows = await updateRemoteNodes(file, (rows) => {
+          if (!isDeepStrictEqual(rows, storedRows)) {
+            throw remoteError('REMOTE_CONFIG_CONFLICT', '远程节点配置已在其他位置修改，请重启本地服务载入最新配置', 409);
+          }
+          const updated = [...next.values()];
+          return isDeepStrictEqual(updated, rows) ? undefined : updated;
+        });
+      } catch (error) {
+        if (error.code === 'REMOTE_CONFIG_CONFLICT') throw error;
+        throw remoteError('REMOTE_CONFIG_WRITE_FAILED', '无法保存 YAML 中的远程节点配置', 500);
+      }
+    }
+    profiles = next;
+  }
+
+  async function connectionPassword(value, selected) {
+    if (value !== undefined && value !== '') return passwordBuffer(value);
+    if (!selected?.passwordEncrypted) throw invalid('请输入 SSH 密码');
+    return passwordCodec.unprotect(selected.passwordEncrypted, selected);
+  }
+
   return {
     list() {
-      return [...profiles.values()].map((profile) => ({
+      return [...profiles.values()].map(({ passwordEncrypted, ...profile }) => ({
         ...profile,
+        hasSavedPassword: !!passwordEncrypted,
         roots: profile.roots.map((root) => ({ ...root })),
         directories: profile.roots.map((root) => root.path),
         directory: profile.roots[0]?.path ?? '',
@@ -652,48 +691,54 @@ export async function createRemoteRegistry({ configPath, binariesDirectory } = {
     },
 
     async deploy(source) {
-      const { fingerprint: confirmation, ...profile } = normalizeProfile(source);
+      if (!source || typeof source !== 'object' || Array.isArray(source)) throw invalid('远程文档库配置无效');
       const input = source.directories ?? (source.directory === undefined ? undefined : [source.directory]);
       const directories = input === undefined ? undefined : normalizeDirectories(input);
-      const update = source.id !== undefined && source.id !== null;
-      const password = passwordBuffer(source.password);
-      try {
-        return await mutate(async () => {
-          const previousProfile = update ? known(profile.id) : undefined;
-          const sameAccount = previousProfile && hostIdentity(previousProfile) === hostIdentity(profile) &&
-            previousProfile.username === profile.username;
-          const previousRoots = sameAccount ? previousProfile.roots : undefined;
-          const paths = directories ?? previousProfile?.roots.map((root) => root.path) ?? [];
-          const roots = buildRoots(paths, previousRoots, update ? undefined : profile.id);
-          const session = createConnection(profile.id);
-          const deadline = AbortSignal.timeout(90_000);
-          const signal = AbortSignal.any([deadline, shutdown.signal]);
-          const abort = () => session.client.destroy();
-          signal.addEventListener('abort', abort, { once: true });
-          try {
-            const fingerprint = await connectSSH(session, profile, password, hostPin(profile) ?? confirmation);
-            await startAgent(session, roots, binariesDirectory, signal);
-            signal.throwIfAborted();
-            if (session.ended) throw remoteError('REMOTE_AGENT_FAILED', '远程节点已退出');
-
-            const next = new Map(profiles).set(profile.id, { ...profile, fingerprint, roots });
-            await saveProfiles(file, next);
-            profiles = next;
-            const previous = sessions.get(profile.id);
-            if (!session.ended) sessions.set(profile.id, session);
-            if (previous) await stopSession(previous);
-          } catch (error) {
-            await stopSession(session);
-            if (deadline.aborted) throw remoteError('DEPLOY_TIMEOUT', '远程节点部署超时', 504);
-            shutdown.signal.throwIfAborted();
-            throw error;
-          } finally {
-            signal.removeEventListener('abort', abort);
+      return mutate(async () => {
+        const prior = source.id == null ? undefined : known(source.id);
+        const { fingerprint: confirmation, ...profile } = normalizeProfile({ ...prior, ...source, fingerprint: source.fingerprint });
+        const sameAccount = prior && hostIdentity(prior) === hostIdentity(profile) && prior.username === profile.username;
+        const account = sameAccount ? prior : undefined;
+        const paths = directories ?? prior?.roots.map((root) => root.path) ?? [];
+        const roots = buildRoots(paths, account?.roots, prior ? undefined : profile.id);
+        const typed = source.password;
+        const password = await connectionPassword(typed, account);
+        const session = createConnection(profile.id);
+        const deadline = AbortSignal.timeout(90_000);
+        const signal = AbortSignal.any([deadline, shutdown.signal]);
+        const abort = () => session.client.destroy();
+        signal.addEventListener('abort', abort, { once: true });
+        try {
+          signal.throwIfAborted();
+          const fingerprint = await connectSSH(session, profile, password, hostPin(profile) ?? confirmation);
+          await startAgent(session, roots, binariesDirectory, signal);
+          const record = { ...profile, fingerprint, roots };
+          if (file && typed) {
+            const verified = passwordBuffer(typed);
+            try {
+              record.passwordEncrypted = await passwordCodec.protect(verified, record);
+            } finally {
+              verified.fill(0);
+            }
+          } else if (account?.passwordEncrypted) {
+            record.passwordEncrypted = account.passwordEncrypted;
           }
-        });
-      } finally {
-        password.fill(0);
-      }
+          signal.throwIfAborted();
+          if (session.ended) throw remoteError('REMOTE_AGENT_FAILED', '远程节点已退出');
+          await saveProfiles(new Map(profiles).set(profile.id, record));
+          const previous = sessions.get(profile.id);
+          if (!session.ended) sessions.set(profile.id, session);
+          if (previous) await stopSession(previous);
+        } catch (error) {
+          await stopSession(session);
+          if (deadline.aborted) throw remoteError('DEPLOY_TIMEOUT', '远程节点部署超时', 504);
+          shutdown.signal.throwIfAborted();
+          throw error;
+        } finally {
+          password.fill(0);
+          signal.removeEventListener('abort', abort);
+        }
+      });
     },
 
     async setDirectories(id, directories) {
@@ -706,7 +751,7 @@ export async function createRemoteRegistry({ configPath, binariesDirectory } = {
         const session = isOnline(id) ? sessions.get(id) : undefined;
         if (session) await updateAgentRoots(session, roots);
         try {
-          await saveProfiles(file, next);
+          await saveProfiles(next);
         } catch (error) {
           if (session && !session.ended) {
             try {
@@ -717,7 +762,6 @@ export async function createRemoteRegistry({ configPath, binariesDirectory } = {
           }
           throw error;
         }
-        profiles = next;
       });
     },
 
@@ -745,9 +789,14 @@ export async function createRemoteRegistry({ configPath, binariesDirectory } = {
       try {
         let session = reusable ? sessions.get(reusable.id) : undefined;
         if (!session) {
-          const password = passwordBuffer(source.password);
+          const password = await connectionPassword(source.password, selected);
           standalone = session = createConnection();
-          await abortable(connectSSH(session, account, password, hostPin(account) ?? confirmation), signal);
+          try {
+            signal.throwIfAborted();
+            await abortable(connectSSH(session, account, password, hostPin(account) ?? confirmation), signal);
+          } finally {
+            password.fill(0);
+          }
         }
         signal.throwIfAborted();
         return await listSFTPDirectories(session, directory, signal);
@@ -765,8 +814,7 @@ export async function createRemoteRegistry({ configPath, binariesDirectory } = {
         known(id);
         const next = new Map(profiles);
         next.delete(id);
-        await saveProfiles(file, next);
-        profiles = next;
+        await saveProfiles(next);
         const session = sessions.get(id);
         sessions.delete(id);
         if (session) await stopSession(session);

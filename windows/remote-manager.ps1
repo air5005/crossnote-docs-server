@@ -2,13 +2,18 @@ $script:remoteUi = $null
 $script:remotePending = $null
 
 function Test-RemoteManagerReady {
-    return [bool]($script:serviceProcess -and $script:serviceUrl -and -not $script:exitRequested)
+    return [bool]($script:serviceProcess -and $script:serviceUrl -and -not $script:exitRequested -and
+        [string]::Equals($script:serviceConfigFile, $script:configFile, [StringComparison]::OrdinalIgnoreCase))
 }
 
 function Get-SelectedRemoteNode {
     if ($script:remoteUi.List.SelectedItems.Count) {
         return $script:remoteUi.List.SelectedItems[0].Tag
     }
+}
+
+function Test-RemoteSavedPassword($node) {
+    return $node -and $node.hasSavedPassword -and -not $script:remoteUi.RejectedPasswords.Contains([string]$node.id)
 }
 
 function Set-RemoteMessage([string]$message, [bool]$errorState = $false) {
@@ -161,11 +166,12 @@ function Start-RemoteSuggestion([bool]$explicit = $false) {
         $fingerprint = Get-RemoteDraftFingerprint $source
         if ($fingerprint) { $source.fingerprint = $fingerprint }
     }
-    if (-not $source.host -or -not $source.username -or (-not $live -and -not $ui.Password.Text)) {
+    if (-not $source.host -or -not $source.username -or
+        (-not $live -and -not $ui.Password.Text -and -not (Test-RemoteSavedPassword $node))) {
         if ($explicit) { Set-RemoteMessage '请填写 SSH IP 地址、用户名和密码，再浏览目录。' $true }
         return
     }
-    if (-not $live) { $source.password = $ui.Password.Text }
+    if (-not $live -and $ui.Password.TextLength) { $source.password = $ui.Password.Text }
     Send-RemoteRequest 'suggest' $source '' $explicit
 }
 
@@ -188,18 +194,22 @@ function Update-RemoteAvailability {
     $available = $ready -and (-not $script:remotePending -or $suggesting)
     $connected = $ready -and [bool]$node.online
     $needsNoPassword = $connected -and $ui.Password.TextLength -eq 0
+    $saved = Test-RemoteSavedPassword $node
     $ui.List.Enabled = $available
     $ui.New.Enabled = $available
     $ui.Refresh.Enabled = $available
     $ui.Password.Enabled = $available
-    $ui.PasswordCue.Visible = $needsNoPassword -and -not $ui.Password.Focused
+    $ui.PasswordCue.Visible = $ready -and ($connected -or $saved) -and
+        $ui.Password.TextLength -eq 0 -and -not $ui.Password.Focused
     $ui.PasswordHint.Text = if (-not $ready) { '' } elseif ($needsNoPassword) {
         '已连接，无需重输'
-    } elseif ($connected) { '可使用新输入的密码重新连接' } elseif ($ui.Password.TextLength -eq 0) {
-        '连接时请输入 SSH 密码'
-    } else { '' }
+    } elseif ($ui.Password.TextLength) { '连接成功后，密码将加密保存到当前 YAML' }
+    elseif ($saved) { '密码已保存，可直接重新连接' }
+    elseif ($node.hasSavedPassword) { '已保存的密码不可用，请输入新密码' }
+    else { '连接时请输入 SSH 密码' }
     $ui.Password.AccessibleDescription = $ui.PasswordHint.Text
-    $ui.Deploy.Enabled = $available -and -not $needsNoPassword
+    $ui.Deploy.Enabled = $available -and -not $needsNoPassword -and
+        ($ui.Password.TextLength -gt 0 -or $saved -or -not $node.hasSavedPassword)
     $ui.Deploy.Text = if ($needsNoPassword) { '已连接' } elseif ($node) { '重新连接' } else { '部署并连接' }
     $ui.Disconnect.Enabled = $available -and [bool]$node.online
     $ui.Remove.Enabled = $available -and [bool]$node
@@ -239,7 +249,7 @@ function Reset-RemoteManager {
 function Check-RemoteRequestTimeout {
     if ($script:remotePending -and [DateTime]::UtcNow -ge $script:remotePending.Deadline) {
         $showError = $script:remotePending.Action -ne 'suggest' -or $script:remotePending.Explicit
-        if ($script:remotePending.Action -eq 'suggest' -and $script:remotePending.Source.password -and $script:remoteUi) {
+        if ($script:remotePending.Action -eq 'suggest' -and $script:remoteUi) {
             $script:remoteUi.OfflineSuggestions = $false
             $script:remoteUi.SuggestionTimer.Stop()
         }
@@ -265,6 +275,8 @@ function Send-RemoteRequest([string]$action, [hashtable]$source, [string]$id, [b
         Source = $source
         Target = $id
         Explicit = $explicit
+        UsesSavedPassword = $source -and $source.id -and -not $source.ContainsKey('password') -and
+            ($action -eq 'deploy' -or ($action -eq 'suggest' -and -not (Get-SelectedRemoteNode).online))
         SuggestionRevision = $script:remoteUi.SuggestionRevision
         Deadline = if ($action -eq 'suggest') { [DateTime]::UtcNow.AddSeconds(30) } else { [DateTime]::UtcNow.AddMinutes(5) }
     }
@@ -343,9 +355,13 @@ function Receive-RemoteResult($response) {
     if (-not $ui -or -not $pending -or $response.requestId -ne $pending.Id) { return }
     $suggestion = $pending.Action -eq 'suggest'
     $stale = $suggestion -and $pending.SuggestionRevision -ne $ui.SuggestionRevision
-    $usedPassword = $suggestion -and [bool]$pending.Source.password
+    $usedPassword = $suggestion -and ($pending.Source.password -or $pending.UsesSavedPassword)
+    $authenticationFailed = -not $response.ok -and $response.code -in @('SSH_AUTH_FAILED', 'REMOTE_PASSWORD_DECRYPT')
+    if ($authenticationFailed -and $pending.UsesSavedPassword) {
+        [void]$ui.RejectedPasswords.Add([string]$pending.Source.id)
+    }
     $pauseBrowse = $usedPassword -and -not $response.ok -and
-        $response.code -in @('SSH_AUTH_FAILED', 'HOST_KEY_CHANGED', 'HOST_KEY_REQUIRED')
+        ($authenticationFailed -or $response.code -in @('HOST_KEY_CHANGED', 'HOST_KEY_REQUIRED'))
     if ($pauseBrowse) {
         $ui.OfflineSuggestions = $false
         $ui.SuggestionTimer.Stop()
@@ -369,6 +385,9 @@ function Receive-RemoteResult($response) {
     }
 
     $message = [string]$response.error
+    if ($authenticationFailed -and $pending.UsesSavedPassword) {
+        $message = '无法使用已保存的密码。请输入 SSH 密码并重新连接。'
+    }
     if ($pending.Source -and $pending.Source.password) {
         $message = $message.Replace($pending.Source.password, '••••')
     }
@@ -412,6 +431,7 @@ function Receive-RemoteResult($response) {
 
     $selected = (Get-SelectedRemoteNode).id
     if ($pending.Action -eq 'deploy' -and $pending.Source) {
+        if ($pending.Source.id) { [void]$ui.RejectedPasswords.Remove([string]$pending.Source.id) }
         foreach ($node in @($response.result)) {
             if (($pending.Source.id -and $node.id -eq $pending.Source.id) -or
                 ($node.host -eq $pending.Source.host -and $node.port -eq $pending.Source.port -and
@@ -450,7 +470,8 @@ function Start-RemoteDeployment {
     $ui = $script:remoteUi
     $node = Get-SelectedRemoteNode
     $address = Get-RemoteIPAddress $ui.Host.Text
-    if (-not $ui.Name.Text.Trim() -or -not $address -or -not $ui.Username.Text.Trim() -or -not $ui.Password.Text) {
+    if (-not $ui.Name.Text.Trim() -or -not $address -or -not $ui.Username.Text.Trim() -or
+        (-not $ui.Password.Text -and -not (Test-RemoteSavedPassword $node))) {
         Set-RemoteMessage '请填写名称、SSH IP 地址（IPv4 或 IPv6）、用户名和密码。' $true
         return
     }
@@ -463,9 +484,9 @@ function Start-RemoteDeployment {
         host = $address
         port = [int]$ui.Port.Value
         username = $ui.Username.Text.Trim()
-        password = $ui.Password.Text
         directories = @($ui.DirectoryList.Items)
     }
+    if ($ui.Password.TextLength) { $source.password = $ui.Password.Text }
     if ($node) {
         $source.id = $node.id
         if ($node.fingerprint) { $source.fingerprint = $node.fingerprint }
@@ -551,7 +572,7 @@ function Show-RemoteManager {
     $password = [Windows.Forms.TextBox]::new()
     $password.UseSystemPasswordChar = $true
     $password.MaxLength = 1024
-    # Draw the connected cue separately so Password.Text contains only user input.
+    # The cue represents a live connection or a stored password. Only typed text is submitted.
     $passwordCue = New-Label '******'
     $passwordCue.BackColor = $password.BackColor
     $passwordCue.ForeColor = $colors.Muted
@@ -642,6 +663,7 @@ function Show-RemoteManager {
         DirectoryList = $pathList; DirectoryColumns = $directoryColumns; SuggestionPane = $suggestionPane
         Suggestions = $suggestions; SuggestionTimer = $suggestionTimer; SuggestionRevision = 0
         DraftFingerprint = $null; OfflineSuggestions = $false
+        RejectedPasswords = [Collections.Generic.HashSet[string]]::new()
         Browse = $browse; AddDirectory = $addDirectory; RenameDirectory = $renameDirectory
         RemoveDirectory = $removeDirectory; SaveDirectories = $saveDirectories
         Deploy = $deploy; Disconnect = $disconnect; Remove = $remove

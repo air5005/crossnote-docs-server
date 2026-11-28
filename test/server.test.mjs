@@ -29,7 +29,9 @@ test('serves mixed documents and bridges the native Crossnote preview and editor
   const root = await realpath(temp);
   await mkdir(path.join(root, '子目录'));
   const markdown = path.join(root, '子目录', '报告 #1.md');
+  const configPath = path.join(root, 'settings.yaml');
   await Promise.all([
+    writeFile(configPath, 'remoteNodes: []\n'),
     writeFile(markdown, '# 原文件'),
     writeFile(path.join(root, 'guide.pdf'), '%PDF-1.7\n'),
     writeFile(path.join(root, 'guide.docx'), 'Word fixture'),
@@ -58,7 +60,7 @@ test('serves mixed documents and bridges the native Crossnote preview and editor
   });
   t.after(() => { upstream.close(); upstream.closeAllConnections(); });
   const upstreamURL = await listen(upstream);
-  const server = createDocumentServer({ root, upstream: upstreamURL, vendors: new Map() });
+  const server = createDocumentServer({ root, configPath, upstream: upstreamURL, vendors: new Map() });
   t.after(() => { server.close(); server.closeAllConnections(); });
   const url = await listen(server);
 
@@ -70,6 +72,7 @@ test('serves mixed documents and bridges the native Crossnote preview and editor
   });
 
   const home = await (await get('/')).text();
+  assert.equal((await get('/files/settings.yaml')).status, 404);
   assert.match(home, /id="open-file-search"/);
   assert.match(home, /id="document-tabs"/);
   assert.match(home, /src="\/search\.mjs"/);

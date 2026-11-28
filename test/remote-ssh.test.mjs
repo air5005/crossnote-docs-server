@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createHash, generateKeyPairSync } from 'node:crypto';
+import { createHash, generateKeyPairSync, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import ssh2 from 'ssh2';
+import { parse, stringify } from 'yaml';
 import { createRemoteRegistry } from '../src/remote-ssh.mjs';
 
 const { Server, utils } = ssh2;
@@ -15,11 +16,28 @@ const password = 'a password + that stays in memory';
 const bundle = Buffer.from('packaged helper bytes');
 const source = { name: '开发机', host: '127.0.0.1', username: 'dev', directory: "/srv/工程 Bob's \$HOME; docs", password };
 
+function testPasswordCodec() {
+  const secrets = new Map();
+  const account = ({ id, host, port, username, fingerprint }) => JSON.stringify([id, host, port, username, fingerprint]);
+  return {
+    async protect(bytes, profile) {
+      const token = 'dpapi:v1:' + randomBytes(24).toString('base64');
+      secrets.set(token, { account: account(profile), bytes: Buffer.from(bytes) });
+      return token;
+    },
+    async unprotect(token, profile) {
+      const saved = secrets.get(token);
+      if (!saved || saved.account !== account(profile)) throw Object.assign(new Error('wrong bound account'), { code: 'REMOTE_PASSWORD_DECRYPT' });
+      return Buffer.from(saved.bytes);
+    },
+  };
+}
+
 async function testSSH(port = 0) {
   const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
   const hostKey = privateKey.export({ type: 'pkcs1', format: 'pem' });
   const fingerprint = 'SHA256:' + createHash('sha256').update(utils.parseKey(hostKey).getPublicSSH()).digest('base64').replace(/=+$/, '');
-  const trace = { auth: [], commands: [], received: [], roots: [], listed: [], handles: 0, connections: new Set() };
+  const trace = { auth: [], commands: [], received: [], roots: [], listed: [], handles: 0, connections: new Set(), password };
   const installed = new Map();
   const configs = new Map();
   const agent = createServer((request, response) => {
@@ -52,7 +70,7 @@ async function testSSH(port = 0) {
     client.on('close', () => trace.connections.delete(client));
     client.on('authentication', (context) => {
       if (context.method === 'password') trace.auth.push([context.username, context.password]);
-      if (context.method === 'password' && context.username === source.username && context.password === password) {
+      if (context.method === 'password' && context.username === source.username && context.password === trace.password) {
         context.accept();
       } else {
         context.reject(['password']);
@@ -195,7 +213,7 @@ async function testSSH(port = 0) {
   };
 }
 
-test('requires and pins the host key, forwards read-only HTTP, and persists a credential-free roster', { timeout: 30_000 }, async (t) => {
+test('pins the host key, forwards read-only HTTP and reuses a YAML-bound password after restart', { timeout: 90_000 }, async (t) => {
   const scratch = await mkdtemp(path.join(os.tmpdir(), 'crossnote-ssh-'));
   t.after(() => rm(scratch, { recursive: true, force: true }));
   const configPath = path.join(scratch, 'config.yaml');
@@ -207,7 +225,10 @@ test('requires and pins the host key, forwards read-only HTTP, and persists a cr
   let server = await testSSH();
   t.after(() => server.close());
   const connection = { ...source, port: server.port };
-  const registry = await createRemoteRegistry({ configPath, binariesDirectory });
+  // Exercise Windows DPAPI together with SSH on Windows; the portable fixture models the same account binding.
+  const passwordCodec = process.platform === 'win32' ? undefined : testPasswordCodec();
+  const settings = { configPath, binariesDirectory, passwordCodec };
+  const registry = await createRemoteRegistry(settings);
   t.after(() => registry.close());
   await assert.rejects(registry.deploy({ ...connection, host: 'example.com' }), { status: 400 });
   assert.deepEqual(server.trace.auth, []);
@@ -222,7 +243,7 @@ test('requires and pins the host key, forwards read-only HTTP, and persists a cr
   assert.deepEqual(saved, {
     name: source.name, host: source.host, port: server.port, username: source.username, directory: source.directory,
     directories: [source.directory], roots: [{ id, path: source.directory }],
-    fingerprint: server.fingerprint, online: true,
+    fingerprint: server.fingerprint, online: true, hasSavedPassword: true,
   });
   assert.deepEqual(server.trace.received[0].roots, [{ id, path: source.directory }]);
   assert.equal(typeof server.trace.received[0].token, 'string');
@@ -243,19 +264,33 @@ test('requires and pins the host key, forwards read-only HTTP, and persists a cr
   const alreadyAborted = AbortSignal.abort();
   await assert.rejects(registry.request(id, '/v1/info', { signal: alreadyAborted }), { name: 'AbortError' });
 
-  const persisted = await readFile(configPath + '.remote.json', 'utf8');
+  const persisted = await readFile(configPath, 'utf8');
   assert.ok(!persisted.includes(password) && !persisted.includes(server.trace.received[0].token));
+  const originalSecret = parse(persisted).remoteNodes[0].passwordEncrypted;
+  assert.match(originalSecret, /^dpapi:v1:/);
+  assert.ok(!JSON.stringify(registry.list()).includes(originalSecret));
+  assert.ok(!JSON.stringify(registry.mounts()).includes(originalSecret));
+  await assert.rejects(readFile(configPath + '.remote.json'), { code: 'ENOENT' });
   await registry.disconnect(id);
   assert.equal(registry.list()[0].online, false);
   await assert.rejects(registry.request(id, '/v1/info'), { code: 'REMOTE_OFFLINE' });
   await registry.close();
-  const reloaded = await createRemoteRegistry({ configPath, binariesDirectory });
+  const reloaded = await createRemoteRegistry(settings);
   t.after(() => reloaded.close());
   assert.equal(reloaded.list()[0].id, id);
   assert.equal(reloaded.list()[0].online, false);
-
-  await reloaded.deploy({ ...connection, id });
+  assert.equal(reloaded.list()[0].hasSavedPassword, true);
+  const attempts = server.trace.auth.length;
+  await assert.rejects(reloaded.deploy({ id, username: 'other' }), { code: 'REMOTE_INVALID' });
+  await assert.rejects(reloaded.suggestDirectories({ id, username: 'other' }), { code: 'REMOTE_INVALID' });
+  assert.equal(server.trace.auth.length, attempts);
+  assert.deepEqual(await reloaded.suggestDirectories({ id, directory: '/data/B' }), ['/data/Beta', '/data/Blue']);
+  await reloaded.deploy({ id });
   assert.equal(reloaded.list()[0].online, true);
+
+  await assert.rejects(reloaded.deploy({ id, password: 'wrong replacement' }), { code: 'SSH_AUTH_FAILED' });
+  assert.equal(reloaded.list()[0].online, true);
+  assert.equal(parse(await readFile(configPath, 'utf8')).remoteNodes[0].passwordEncrypted, originalSecret);
   await Promise.all([
     reloaded.deploy({ ...connection, name: '资料库 B' }),
     reloaded.deploy({ ...connection, name: '资料库 C' }),
@@ -263,8 +298,27 @@ test('requires and pins the host key, forwards read-only HTTP, and persists a cr
   assert.equal(reloaded.list().length, 3);
   assert.ok(reloaded.list().every((item) => item.online));
   const others = reloaded.list().filter((item) => item.id !== id);
+  const copiedConfig = path.join(scratch, 'copied.yaml');
+  const copied = parse(await readFile(configPath, 'utf8'));
+  copied.remoteNodes.find((row) => row.id === others[0].id).passwordEncrypted = originalSecret;
+  await writeFile(copiedConfig, stringify(copied));
+  const moved = await createRemoteRegistry({ ...settings, configPath: copiedConfig });
+  t.after(() => moved.close());
+  const beforeMoved = server.trace.auth.length;
+  await assert.rejects(moved.deploy({ id: others[0].id }), { code: 'REMOTE_PASSWORD_DECRYPT' });
+  assert.equal(server.trace.auth.length, beforeMoved);
+  await moved.deploy({ id: others[0].id, password });
+  await moved.close();
+  assert.equal(parse(await readFile(copiedConfig, 'utf8')).remoteNodes.find((row) => row.id === id).passwordEncrypted, originalSecret);
   await Promise.all([...others.map((item) => reloaded.remove(item.id)), reloaded.disconnect(id)]);
-  await reloaded.deploy({ ...connection, id });
+  server.trace.password = 'rotated 密码 🔑';
+  await reloaded.deploy({ id, password: server.trace.password });
+  const rotated = await readFile(configPath, 'utf8');
+  assert.ok(!rotated.includes(server.trace.password));
+  assert.notEqual(parse(rotated).remoteNodes[0].passwordEncrypted, originalSecret);
+  await reloaded.disconnect(id);
+  await reloaded.deploy({ id });
+  assert.deepEqual(server.trace.auth.at(-1), [source.username, server.trace.password]);
   server.trace.holdForward = true;
   await assert.rejects(reloaded.request(id, '/v1/info', { timeout: 120 }), { code: 'REMOTE_TIMEOUT' });
   await reloaded.disconnect(id);
@@ -274,7 +328,7 @@ test('requires and pins the host key, forwards read-only HTTP, and persists a cr
   await server.close();
   server = await testSSH(originalPort);
   assert.notEqual(server.fingerprint, originalFingerprint);
-  await assert.rejects(reloaded.deploy({ ...connection, id, fingerprint: server.fingerprint }),
+  await assert.rejects(reloaded.deploy({ id, fingerprint: server.fingerprint }),
     { code: 'HOST_KEY_CHANGED', fingerprint: server.fingerprint });
   assert.deepEqual(server.trace.auth, []);
   await reloaded.remove(id);
@@ -311,10 +365,15 @@ test('migrates roots, applies and rolls back live edits, and lists real SFTP fol
   const id = '00000000-0000-4000-8000-000000000001';
   const { password: unused, ...profile } = connection;
   await writeFile(sidecar, JSON.stringify({ version: 1, profiles: [{ ...profile, id, fingerprint: server.fingerprint }] }));
-  const registry = await createRemoteRegistry({ configPath, binariesDirectory });
+  const registry = await createRemoteRegistry({ configPath, binariesDirectory, passwordCodec: testPasswordCodec() });
   t.after(() => registry.close());
   assert.deepEqual(registry.mounts(), [{ id, name: source.name, host: source.host, online: false }]);
+  assert.equal(registry.list()[0].hasSavedPassword, false);
+  assert.deepEqual(parse(await readFile(configPath, 'utf8')).remoteNodes[0].roots, [{ id, path: source.directory }]);
+  const stale = await createRemoteRegistry({ configPath });
+  t.after(() => stale.close());
   await registry.deploy({ ...connection, id });
+  await assert.rejects(stale.setDirectories(id, ['/overwritten']), { code: 'REMOTE_CONFIG_CONFLICT' });
   const authBefore = server.trace.auth.length;
   assert.deepEqual(await registry.suggestDirectories({ id, directory: '/data/' }), ['/data/Beta', '/data/Blue', '/data/Other']);
   assert.deepEqual(await registry.suggestDirectories({ id, directory: '/missing/' }), []);
@@ -341,15 +400,15 @@ test('migrates roots, applies and rolls back live edits, and lists real SFTP fol
   await assert.rejects(registry.setDirectories(id, ['/denied']), { code: 'REMOTE_ROOTS_REJECTED' });
   assert.deepEqual(registry.list()[0].roots, [first, original, last]);
 
-  await rename(sidecar, sidecar + '.saved');
-  await mkdir(sidecar);
+  await rename(configPath, configPath + '.saved');
+  await mkdir(configPath);
   try {
     await assert.rejects(registry.setDirectories(id, ['/failed-persistence']), { code: 'REMOTE_CONFIG_WRITE_FAILED' });
     assert.deepEqual(registry.list()[0].roots, [first, original, last]);
     assert.deepEqual(server.trace.roots.at(-1), [first, original, last]);
   } finally {
-    await rm(sidecar, { recursive: true, force: true });
-    await rename(sidecar + '.saved', sidecar);
+    await rm(configPath, { recursive: true, force: true });
+    await rename(configPath + '.saved', configPath);
   }
   await registry.setDirectories(id, [last.path]);
   assert.deepEqual(registry.list()[0].roots, [last]);
@@ -361,9 +420,16 @@ test('migrates roots, applies and rolls back live edits, and lists real SFTP fol
   await registry.disconnect(id);
   await registry.setDirectories(id, ['/offline']);
   assert.deepEqual(registry.list()[0].directories, ['/offline']);
-  const savedRow = JSON.parse(await readFile(sidecar, 'utf8')).profiles[0];
+  const savedRow = parse(await readFile(configPath, 'utf8')).remoteNodes[0];
   assert.equal(savedRow.roots[0].path, '/offline');
   assert.equal(savedRow.password, undefined);
+  assert.ok(savedRow.passwordEncrypted);
+  await registry.remove(id);
+  assert.deepEqual(parse(await readFile(configPath, 'utf8')).remoteNodes, []);
+  // An old sidecar can remain as a backup; even an empty YAML roster takes precedence.
+  const cleaned = await createRemoteRegistry({ configPath });
+  assert.deepEqual(cleaned.list(), []);
+  await cleaned.close();
 });
 
 async function text(stream) {

@@ -7,3 +7,6 @@ directories:
   - ./examples
   # - /srv/docs
   # - 'D:\Docs'
+
+# 在 Windows 管理窗口连接远程节点后，此文件会自动增加 remoteNodes，
+# 保存该节点的 SSH 地址、用户名、挂载路径与当前 Windows 用户加密的密码。

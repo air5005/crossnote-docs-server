@@ -133,14 +133,6 @@ function decodeAttachmentPath(pathname) {
   }
 }
 
-async function getFile(root, relativePath, expectedType) {
-  const file = await resolveDocument(root, relativePath);
-  if (!file.info.isFile() || (expectedType && file.type !== expectedType)) {
-    throw new HttpError(404, '文件不存在');
-  }
-  return file;
-}
-
 function createMounts(directories) {
   const names = directories.map((directory) => path.basename(directory) || path.parse(directory).root);
   return directories.map((directory, index) => {
@@ -179,13 +171,21 @@ async function searchMounts(mounts, query, scoped) {
   return { entries, hasMore };
 }
 
-export function createDocumentServer({ root, roots = [root], upstream, vendors, remoteRegistry, allowEmpty = !!remoteRegistry }) {
+export function createDocumentServer({ root, roots = [root], configPath, upstream, vendors, remoteRegistry, allowEmpty = !!remoteRegistry }) {
   if (!Array.isArray(roots) || (!roots.length && !allowEmpty) ||
       roots.some((directory) => typeof directory !== 'string' || !path.isAbsolute(directory))) {
     throw new Error('至少需要一个绝对文档目录');
   }
   const mounts = createMounts(roots);
   const byId = new Map(mounts.flatMap((mount) => [[mount.info.id, mount], [mount.info.key, mount]]));
+  async function getFile(directory, relativePath, expectedType) {
+    const file = await resolveDocument(directory, relativePath);
+    if (!file.info.isFile() || (expectedType && file.type !== expectedType) ||
+        (configPath && path.relative(configPath, file.absolutePath) === '')) {
+      throw new HttpError(404, '文件不存在');
+    }
+    return file;
+  }
   const server = createServer(async (request, response) => {
     response.setHeader('X-Content-Type-Options', 'nosniff');
     response.setHeader('Referrer-Policy', 'same-origin');

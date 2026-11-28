@@ -10,6 +10,7 @@ if (-not $script:configFile) {
     $script:configFile = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'CrossnoteDocsServer\config.yaml'
 }
 $script:serviceProcess = $null
+$script:serviceConfigFile = $null
 $script:exitRequested = $null
 $script:restartPending = $false
 $script:serviceUrl = $null
@@ -468,6 +469,9 @@ function Show-Config([string]$file) {
     $script:configFile = [IO.Path]::GetFullPath($file)
     $configField.Text = $script:configFile
     $script:configReady = $true
+    if ($script:serviceProcess -and -not [string]::Equals($script:serviceConfigFile, $script:configFile, [StringComparison]::OrdinalIgnoreCase)) {
+        Write-Log '已选择其他 YAML。点「保存并应用」后即可管理该配置的远程节点。'
+    }
 }
 
 function Save-Config {
@@ -518,6 +522,7 @@ function Start-WebService {
         throw
     }
     $script:serviceProcess = $process
+    $script:serviceConfigFile = $script:configFile
     $script:serviceUrl = $null
     $script:logReaders['out'] = $process.StandardOutput
     $script:logReaders['err'] = $process.StandardError
@@ -630,6 +635,7 @@ $poll.Add_Tick({
     $expectedExit = [bool]$script:exitRequested
     $shouldRestart = $script:restartPending
     $script:serviceProcess = $null
+    $script:serviceConfigFile = $null
     $script:exitRequested = $null
     $script:restartPending = $false
     $script:serviceUrl = $null

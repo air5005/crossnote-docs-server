@@ -1,5 +1,6 @@
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
+import { realpath } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
@@ -65,6 +66,7 @@ async function main() {
     return;
   }
   const managed = process.env.CROSSNOTE_MANAGER_STDIN === '1';
+  const configPath = values.config && await realpath(values.config);
   const { host, port, directories: roots } = await resolveSettings(values, positionals, { allowEmpty: managed });
   if (values['check-config']) return;
   const vendors = new Map([
@@ -100,7 +102,7 @@ async function main() {
           binariesDirectory: binariesDirectory(),
         });
       } catch {
-        console.error('远端节点配置无法加载。请检查 YAML 同目录的 .remote.json 文件及其权限。');
+        console.error('远端节点配置无法加载。请检查所选 YAML 的 remoteNodes 配置、旧版节点文件及其读写权限。');
       }
       if (!stopping) {
         control = createInterface({ input: process.stdin, crlfDelay: Infinity });
@@ -115,7 +117,7 @@ async function main() {
     child = renderer?.child;
     const upstream = await renderer?.ready;
     if (stopping) return;
-    server = createDocumentServer({ roots, upstream, vendors, remoteRegistry, allowEmpty: managed });
+    server = createDocumentServer({ roots, configPath, upstream, vendors, remoteRegistry, allowEmpty: managed });
     child?.once('exit', (code, signal) => {
       if (!stopping) {
         console.error(`Crossnote 渲染进程 PID ${child.pid} 意外退出（${signal ?? `退出码 ${code}`}）`);
