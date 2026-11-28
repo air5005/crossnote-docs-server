@@ -41,6 +41,51 @@ test('publishes canonical host IPs for each remote mount in the tree and status'
   assert.deepEqual(status.roots, expected);
 });
 
+test('relays only the requested bytes of a large remote JSONL preview', async (t) => {
+  const size = 18 * 1024 * 1024;
+  const upstream = await listen(t, createServer((req, res) => {
+    const file = new URL(req.url, 'http://localhost').searchParams.get('path');
+    if (file === 'empty.jsonl') {
+      // Go's http.ServeContent ignores Range on an empty file.
+      res.writeHead(200, { 'Content-Length': 0 }).end();
+    } else if (file === 'unavailable.jsonl') {
+      res.writeHead(416, { 'Content-Range': `bytes */${size}` }).end('range out of bounds');
+    } else if (file === 'wrong.jsonl') {
+      res.writeHead(206, { 'Content-Range': `bytes 1-3/${size}`, 'Content-Length': 3 }).end('{}\n');
+    } else if (file === 'large.jsonl' && req.headers.range === 'bytes=8-10') {
+      res.writeHead(206, { 'Content-Range': `bytes 8-10/${size}`, 'Content-Length': 3 }).end('{}\n');
+    } else {
+      res.writeHead(200, { 'Content-Length': size }).flushHeaders();
+      // An upstream that ignores Range must be rejected from headers alone.
+    }
+  }));
+  const remoteRegistry = {
+    mounts: () => [{ id: 'one', name: 'Logs', online: true }],
+    request: (id, endpoint, options) => new Promise((resolve, reject) => {
+      request(new URL(endpoint, upstream), options, resolve).on('error', reject).end();
+    }),
+  };
+  const origin = await listen(t, createDocumentServer({ roots: [], remoteRegistry, vendors: new Map() }));
+  const get = (file, range) => fetch(new URL('/api/format?' + new URLSearchParams({ root: 'remote:one', path: file }), origin), {
+    headers: range ? { Range: range } : {}, signal: AbortSignal.timeout(4000),
+  });
+  const page = await get('large.jsonl', 'bytes=8-10');
+  assert.equal(page.status, 206);
+  assert.equal(page.headers.get('content-range'), `bytes 8-10/${size}`);
+  assert.equal(await page.text(), '{}\n');
+  assert.equal((await get('large.jsonl')).status, 413);
+  assert.equal((await get('large.jsonl', 'bytes=0-1048576')).status, 413);
+  assert.equal((await get('ignored.jsonl', 'bytes=0-2')).status, 502);
+  assert.equal((await get('wrong.jsonl', 'bytes=0-2')).status, 502);
+  const empty = await get('empty.jsonl', 'bytes=0-65535');
+  assert.equal(empty.status, 416);
+  assert.equal(empty.headers.get('content-range'), 'bytes */0');
+  const pastEnd = await get('unavailable.jsonl', `bytes=${size}-${size + 9}`);
+  assert.equal(pastEnd.status, 416);
+  assert.equal(pastEnd.headers.get('content-range'), `bytes */${size}`);
+  assert.equal(await pastEnd.text(), '');
+});
+
 test('mounts read-only remote files alongside local files and tolerates disconnection', async (t) => {
   const directory = await realpath(await mkdtemp(path.join(os.tmpdir(), 'crossnote-remote-gateway-')));
   t.after(() => rm(directory, { recursive: true, force: true }));

@@ -169,6 +169,17 @@ export function createSearchIndex(root, { maxAgeMs = 30_000 } = {}) {
   return { refresh, search };
 }
 
+// Only bounded JSONL reads can bypass the whole-document preview limit.
+export function jsonlPreviewRange(type, value) {
+  if (type !== 'jsonl' || !value) return null;
+  const match = /^bytes=(\d+)-(\d+)$/.exec(value);
+  if (!match) return null;
+  const start = Number(match[1]);
+  const end = Number(match[2]);
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || end < start || end - start >= 1024 * 1024) return null;
+  return { start, end };
+}
+
 function byteRange(value, size) {
   const parts = /^bytes=(\d*)-(\d*)$/.exec(value);
   if (!parts || size === 0 || (!parts[1] && !parts[2])) return null;

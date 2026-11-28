@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import MarkdownIt from 'markdown-it';
-import { documentType, docxType, HttpError, pdfType, searchLimit } from './files.mjs';
+import { documentType, docxType, HttpError, jsonlPreviewRange, pdfType, searchLimit } from './files.mjs';
 
 const markdown = new MarkdownIt({ html: false, linkify: true });
 const markdownSize = 8 * 1024 * 1024;
@@ -180,6 +180,30 @@ function ensureSize(incoming, maxSize) {
   }
 }
 
+function validateRemoteRange(incoming, range) {
+  const contentRange = incoming.headers['content-range'];
+  const length = incoming.headers['content-length'];
+  // Go's http.ServeContent responds 200 to range requests for an empty file.
+  if (incoming.statusCode === 200 && length === '0') return 0;
+  if (incoming.statusCode === 416) {
+    const unsatisfied = /^bytes \*\/(\d+)$/.exec(contentRange);
+    const size = unsatisfied ? Number(unsatisfied[1]) : NaN;
+    if (Number.isSafeInteger(size) && range.start >= size) return size;
+  }
+  if (incoming.statusCode === 206) {
+    const match = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(contentRange);
+    if (match) {
+      const start = Number(match[1]);
+      const end = Number(match[2]);
+      const size = Number(match[3]);
+      if (Number.isSafeInteger(size) && start === range.start && end >= start &&
+          end === Math.min(range.end, size - 1) && length === String(end - start + 1)) return null;
+    }
+  }
+  incoming.destroy();
+  throw new HttpError(502, '远端节点返回了无效的文件范围');
+}
+
 export async function serveRemoteDocument(request, response, mount, pathname, relativePath, formats) {
   if (pathname === '/api/markdown' && request.method === 'POST') {
     throw new HttpError(405, '远端文档仅支持只读预览');
@@ -208,7 +232,17 @@ export async function serveRemoteDocument(request, response, mount, pathname, re
     options.headers = { range: request.headers.range };
   }
   const incoming = await mount.open(endpoint('file', { path: relativePath }), options);
-  ensureSize(incoming, maxSize);
+  const pageRange = format && jsonlPreviewRange(type, request.headers.range);
+  if (pageRange) {
+    const unsatisfiedSize = validateRemoteRange(incoming, pageRange);
+    if (unsatisfiedSize !== null) {
+      incoming.destroy();
+      response.writeHead(416, { 'Content-Range': `bytes */${unsatisfiedSize}`, 'Cache-Control': 'no-store' }).end();
+      return;
+    }
+  } else {
+    ensureSize(incoming, maxSize);
+  }
   if (markdownPreview) {
     const headers = {
       'Content-Type': 'text/html; charset=utf-8',

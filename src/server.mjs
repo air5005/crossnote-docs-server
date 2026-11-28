@@ -5,7 +5,7 @@ import path from 'node:path';
 import { buffer } from 'node:stream/consumers';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
-import { createSearchIndex, docxType, HttpError, listDirectory, pdfType, resolveDocument, searchLimit, sendFile } from './files.mjs';
+import { createSearchIndex, docxType, HttpError, jsonlPreviewRange, listDirectory, pdfType, resolveDocument, searchLimit, sendFile } from './files.mjs';
 import { remoteMounts, serveRemoteDocument } from './remote-documents.mjs';
 
 const publicFiles = new Map([
@@ -22,6 +22,7 @@ const publicFiles = new Map([
   ['/xlsx-worker.js', ['xlsx-worker.js', 'text/javascript; charset=utf-8']],
   ['/formats.html', ['formats.html', 'text/html; charset=utf-8']],
   ['/formats.mjs', ['formats.mjs', 'text/javascript; charset=utf-8']],
+  ['/jsonl-reader.mjs', ['jsonl-reader.mjs', 'text/javascript; charset=utf-8']],
   ['/formats.css', ['formats.css', 'text/css; charset=utf-8']],
   ['/remote-markdown.css', ['remote-markdown.css', 'text/css; charset=utf-8']],
 ]);
@@ -304,7 +305,9 @@ export function createDocumentServer({ root, roots = [root], configPath, upstrea
         const file = await getFile(directory, relativePath);
         const format = previewFormats.get(file.type);
         if (!format) throw new HttpError(404, '文件不存在');
-        if (file.info.size > format.maxSize) throw new HttpError(413, '文件超过预览大小限制');
+        if (file.info.size > format.maxSize && !jsonlPreviewRange(file.type, request.headers.range)) {
+          throw new HttpError(413, '文件超过预览大小限制');
+        }
         await sendFile(request, response, file, format.contentType, { 'Cache-Control': 'no-cache' });
         return;
       }

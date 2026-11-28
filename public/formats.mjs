@@ -1,3 +1,5 @@
+import { readJsonlPage } from './jsonl-reader.mjs';
+
 const maxMapBytes = 32 * 1024 * 1024;
 const maxTextBytes = 16 * 1024 * 1024;
 const maxPrettyChars = 32 * 1024 * 1024;
@@ -215,27 +217,80 @@ function showJson(source, toolbar, content, status) {
   toolbar.append(wrapButton(preview));
 }
 
-function showJsonLines(source, toolbar, content, status) {
-  if (!source.length) {
-    status.textContent = 'JSONL 文件为空。';
-    return;
-  }
+class JsonlFileShrank extends Error {}
 
-  const pageSize = 100;
-  const offsets = [0];
-  let lineCount = 0;
-  for (let end = source.indexOf('\n'); end !== -1; end = source.indexOf('\n', end + 1)) {
-    lineCount++;
-    if (lineCount % pageSize === 0 && end + 1 < source.length) offsets.push(end + 1);
-  }
-  if (!source.endsWith('\n')) lineCount++;
+function jsonlRangeReader(url) {
+  let snapshotSize;
+  return async (start, end) => {
+    // Appends are common in logs. Keep earlier page cursors within the size seen on opening.
+    if (snapshotSize !== undefined) end = Math.min(end, snapshotSize - 1);
+    const response = await fetch(url, { headers: { Range: `bytes=${start}-${end}` }, cache: 'no-store' });
+    const range = response.headers.get('Content-Range');
+    const empty = response.status === 416 && range === 'bytes */0' ||
+      response.status === 200 && response.headers.get('Content-Length') === '0';
+    if (empty) {
+      await response.body?.cancel();
+      if (snapshotSize > 0) throw new JsonlFileShrank('文件已缩短，请从头读取。');
+      return { bytes: new Uint8Array(), total: 0 };
+    }
+    if (!response.ok) {
+      if (response.status === 416 && snapshotSize !== undefined) {
+        await response.body?.cancel();
+        throw new JsonlFileShrank('文件范围已改变，请从头读取。');
+      }
+      const message = await readBytes(response, 8192, '无法读取错误信息。')
+        .then((bytes) => JSON.parse(decodeText(bytes))).catch(() => ({}));
+      throw new Error(message?.error ?? `读取文档失败（HTTP ${response.status}）。`);
+    }
+    const parts = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(range);
+    const total = Number(parts?.[3]);
+    if (response.status !== 206 || !parts || !Number.isSafeInteger(total) ||
+        Number(parts[1]) !== start || Number(parts[2]) !== Math.min(end, total - 1) || total <= start) {
+      await response.body?.cancel();
+      throw new Error('服务返回的文件分段无效，请刷新后重试。');
+    }
+    if (total < snapshotSize) {
+      await response.body?.cancel();
+      throw new JsonlFileShrank('文件已缩短，请从头读取。');
+    }
+    const size = Number(parts[2]) - start + 1;
+    const declared = response.headers.get('Content-Length');
+    if (declared !== null && Number(declared) !== size) {
+      await response.body?.cancel();
+      throw new Error('文件分段长度与请求范围不符，请重试。');
+    }
+    const bytes = await readBytes(response, size, '分段长度超出了请求范围。');
+    if (bytes.length !== size) throw new Error('文件分段未完整传输，请重试。');
+    snapshotSize ??= total;
+    return { bytes, total: snapshotSize };
+  };
+}
 
+async function showJsonLines(url, toolbar, content, status) {
   const records = element('ol', 'jsonl-records');
   const range = element('output');
-  let page = 0;
+  const cursors = [undefined];
+  let readRange = jsonlRangeReader(url);
+  let pageIndex = 0;
+  let page;
+  let lineCount;
+  let failedIndex;
+  let restart = false;
   let pretty = false;
-  const previous = button('上一页', () => { page--; renderPage(); });
-  const next = button('下一页', () => { page++; renderPage(); });
+  const previous = button('上一页', () => loadPage(pageIndex - 1));
+  const next = button('下一页', () => loadPage(pageIndex + 1));
+  const retry = button('重试', () => {
+    if (restart) {
+      readRange = jsonlRangeReader(url);
+      cursors.length = 1;
+      lineCount = undefined;
+      page = undefined;
+      pageIndex = 0;
+      range.value = '';
+      records.replaceChildren();
+    }
+    void loadPage(restart ? 0 : failedIndex);
+  });
   const mode = button('格式化本页', () => {
     pretty = !pretty;
     mode.textContent = pretty ? '显示原文' : '格式化本页';
@@ -243,17 +298,19 @@ function showJsonLines(source, toolbar, content, status) {
   });
 
   function renderPage() {
-    const start = page * pageSize + 1;
-    const lines = source.slice(offsets[page], offsets[page + 1]).split('\n');
-    if (lines.at(-1) === '') lines.pop();
+    const { startLine, lines, startsMidLine, endsMidLine } = page;
     let remaining = maxPrettyChars;
-    records.start = start;
-    records.replaceChildren(...lines.map((record) => {
-      const line = record.replace(/\r$/, '');
+    records.start = startLine;
+    records.replaceChildren(...lines.map((line, i) => {
       const row = element('li');
       let text = line;
       try {
-        if (pretty) {
+        const continued = i === 0 && startsMidLine;
+        const continues = i === lines.length - 1 && endsMidLine;
+        if (continued || continues) {
+          const note = [continued && '接上页', continues && '下页继续'].filter(Boolean).join('，');
+          row.append(element('small', 'jsonl-note', `超长行（${note}）`));
+        } else if (pretty) {
           const formatted = formatJsonSource(line, remaining);
           if (formatted !== null) {
             text = formatted;
@@ -271,16 +328,49 @@ function showJsonLines(source, toolbar, content, status) {
       row.append(element('pre', 'json-source', text));
       return row;
     }));
-    range.value = `第 ${start}–${start + lines.length - 1} 行 / 共 ${lineCount} 行`;
-    previous.disabled = page === 0;
-    next.disabled = page === offsets.length - 1;
+    const endLine = startLine + lines.length - 1;
+    const label = startLine === endLine ? `第 ${startLine} 行` : `第 ${startLine}–${endLine} 行`;
+    range.value = lineCount === undefined ? label : `${label} / 共 ${lineCount} 行`;
     content.scrollTo(0, 0);
   }
 
+  async function loadPage(index) {
+    previous.disabled = next.disabled = mode.disabled = true;
+    retry.hidden = true;
+    status.hidden = false;
+    delete status.dataset.error;
+    status.textContent = '正在读取本页…';
+    try {
+      const result = await readJsonlPage(readRange, cursors[index]);
+      page = result;
+      pageIndex = index;
+      if (!page.lines.length) {
+        toolbar.hidden = true;
+        status.textContent = 'JSONL 文件为空。';
+        return;
+      }
+      if (page.next) cursors[index + 1] = page.next;
+      else lineCount = page.startLine + page.lines.length - 1;
+      renderPage();
+      status.hidden = true;
+    } catch (error) {
+      restart = error instanceof JsonlFileShrank;
+      failedIndex = index;
+      retry.textContent = restart ? '从头读取' : '重试';
+      retry.hidden = false;
+      status.dataset.error = 'true';
+      status.textContent = `无法读取此页。${error.message}`;
+    } finally {
+      previous.disabled = !page || pageIndex === 0;
+      next.disabled = !page?.next;
+      mode.disabled = !page?.lines.length;
+    }
+  }
+
   content.append(records);
-  toolbar.append(previous, range, next, mode, wrapButton(records));
-  renderPage();
-  status.hidden = true;
+  toolbar.append(previous, range, next, mode, wrapButton(records), retry);
+  toolbar.hidden = false;
+  await loadPage(0);
 }
 
 function renderBranch({ title, children }) {
@@ -357,7 +447,12 @@ async function showViewer() {
     if (!path || !['json', 'jsonl', 'xmind'].includes(type)) throw new Error('文档预览参数不完整。');
     const query = new URLSearchParams({ path });
     if (root !== null) query.set('root', root);
-    const response = await fetch(`/api/format?${query}`);
+    const url = `/api/format?${query}`;
+    if (type === 'jsonl') {
+      await showJsonLines(url, toolbar, content, status);
+      return;
+    }
+    const response = await fetch(url);
     if (!response.ok) {
       const message = await response.json().catch(() => ({}));
       throw new Error(message.error ?? `读取文档失败（HTTP ${response.status}）。`);
@@ -366,7 +461,6 @@ async function showViewer() {
     const bytes = await readBytes(response, isMap ? maxMapBytes : maxTextBytes,
       `文件超过 ${isMap ? 32 : 16} MiB 预览上限。`);
     if (isMap) showMap(await readXMindArchive(bytes), toolbar, content, status);
-    else if (type === 'jsonl') showJsonLines(decodeText(bytes), toolbar, content, status);
     else showJson(decodeText(bytes), toolbar, content, status);
     toolbar.hidden = !toolbar.childElementCount;
   } catch (error) {
