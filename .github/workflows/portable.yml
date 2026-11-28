@@ -60,9 +60,19 @@ jobs:
           - runner: windows-2022
             platform: windows-x64
             extension: zip
+            architecture: x64
           - runner: ubuntu-24.04
             platform: linux-x64
             extension: tar.gz
+            architecture: x64
+          - runner: macos-15
+            platform: macos-arm64
+            extension: tar.gz
+            architecture: arm64
+          - runner: macos-15-intel
+            platform: macos-x64
+            extension: tar.gz
+            architecture: x64
     name: Portable ${{ matrix.platform }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
@@ -76,24 +86,81 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-          architecture: x64
+          architecture: ${{ matrix.architecture }}
       - run: npm install --omit=dev --no-audit --no-fund
       - run: npm test
       - run: npm run package:portable -- --out dist/${{ env.PACKAGE_NAME }}
-      - run: node scripts/smoke-portable.mjs dist/${{ env.PACKAGE_NAME }}
+      - name: Test portable package
+        if: runner.os != 'macOS'
+        run: node scripts/smoke-portable.mjs dist/${{ env.PACKAGE_NAME }}
+      - name: Test the macOS package using the shared launcher
+        if: runner.os == 'macOS'
+        env:
+          MAC_ARCH: ${{ matrix.architecture }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          native="$PWD/dist/$PACKAGE_NAME"
+          test "$("$native/runtime/node" -p 'process.platform + "-" + process.arch')" = "darwin-$MAC_ARCH"
+          root="$(mktemp -d)/Mac smoke test"
+          mkdir -p "$root"
+          install -m 755 scripts/start-macos.sh "$root/start.sh"
+          cp -R examples "$root/examples"
+          ln -s "$native" "$root/$MAC_ARCH"
+          node scripts/smoke-portable.mjs "$root"
       - name: Test Linux service management
         if: runner.os == 'Linux'
         run: node scripts/smoke-linux-service.mjs dist/${{ env.PACKAGE_NAME }}
       - name: Create Windows archive
         if: runner.os == 'Windows'
         run: tar.exe -a -cf "dist/$($env:PACKAGE_NAME).zip" -C dist "$env:PACKAGE_NAME"
-      - name: Create Linux archive
-        if: runner.os == 'Linux'
-        run: tar -czf "dist/$PACKAGE_NAME.tar.gz" -C dist "$PACKAGE_NAME"
+      - name: Create Unix archive
+        if: runner.os != 'Windows'
+        run: COPYFILE_DISABLE=1 tar -czf "dist/$PACKAGE_NAME.tar.gz" -C dist "$PACKAGE_NAME"
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ env.PACKAGE_NAME }}
+          name: ${{ runner.os == 'macOS' && format('macos-native-{0}', matrix.architecture) || env.PACKAGE_NAME }}
           path: dist/${{ env.PACKAGE_NAME }}.${{ matrix.extension }}
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  macos:
+    name: Combine Apple Silicon and Intel packages
+    needs: portable
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: macos-native-*
+          merge-multiple: true
+          path: macos-native
+      - name: Create the macOS archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          name=crossnote-docs-server-macos
+          root="dist/$name"
+          mkdir -p "$root"
+          install -m 755 scripts/start-macos.sh "$root/start.sh"
+          cp -R package.json README.md config.example.yaml examples "$root/"
+          for arch in arm64 x64; do
+            mkdir "$root/$arch"
+            tar -xzf "macos-native/$name-$arch.tar.gz" -C "$root/$arch" --strip-components=1
+            cmp "$root/package.json" "$root/$arch/package.json"
+            test -x "$root/$arch/start.sh"
+            test -x "$root/$arch/runtime/node"
+          done
+          tar -czf "dist/$name.tar.gz" -C dist "$name"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: crossnote-docs-server-macos
+          path: dist/crossnote-docs-server-macos.tar.gz
           if-no-files-found: error
           retention-days: 1
           compression-level: 0
@@ -147,7 +214,7 @@ jobs:
 
   release:
     if: github.event_name == 'release'
-    needs: [version, portable, lite]
+    needs: [version, portable, macos, lite]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     concurrency:
@@ -173,11 +240,14 @@ jobs:
           version=$PACKAGE_VERSION
           windows=release-assets/crossnote-docs-server-windows-x64.zip
           linux=release-assets/crossnote-docs-server-linux-x64.tar.gz
+          macos=release-assets/crossnote-docs-server-macos.tar.gz
           lite_name=crossnote-docs-server-v$version-lite
           lite=release-assets/$lite_name.zip
           unzip -p "$windows" crossnote-docs-server-windows-x64/package.json |
             jq -e --arg version "$version" '.version == $version' >/dev/null
           tar -xOzf "$linux" crossnote-docs-server-linux-x64/package.json |
+            jq -e --arg version "$version" '.version == $version' >/dev/null
+          tar -xOzf "$macos" crossnote-docs-server-macos/package.json |
             jq -e --arg version "$version" '.version == $version' >/dev/null
           unzip -p "$lite" "$lite_name/package.json" |
             jq -e --arg version "$version" '.version == $version' >/dev/null
@@ -190,7 +260,7 @@ jobs:
           uploaded() {
             jq -e --arg name "$1" 'any(.assets[]; .name == $name and .state == "uploaded" and .size > 0)' > /dev/null
           }
-          assets=("$windows" "$linux" "$lite")
+          assets=("$windows" "$linux" "$macos" "$lite")
           missing=()
           for asset in "${assets[@]}"; do
             name=${asset##*/}
