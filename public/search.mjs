@@ -4,7 +4,7 @@ const dialog = document.querySelector('#file-search');
 const input = document.querySelector('#file-search-input');
 const results = document.querySelector('#file-search-results');
 const message = document.querySelector('#file-search-message');
-const labels = { markdown: 'MD', pdf: 'PDF', docx: 'W', json: '{}', jsonl: '{}', xmind: 'XM' };
+const labels = { markdown: 'MD', pdf: 'PDF', docx: 'W', xlsx: 'XL', json: '{}', jsonl: '{}', xmind: 'XM' };
 let matches = [];
 let selected = -1;
 let pending;

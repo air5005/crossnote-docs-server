@@ -1,6 +1,6 @@
 # Crossnote Docs Server
 
-把一个或多个本地目录作为文档库，在浏览器里浏览文件树、按文件名或路径查找，并打开多个文档标签。Markdown 使用 Crossnote 渲染，可在浏览器中编辑并保存回磁盘。PDF、Word、JSON、JSON Lines 和 XMind 可在同一页面预览。
+把一个或多个本地目录作为文档库，在浏览器里浏览文件树、按文件名或路径查找，并打开多个文档标签。Markdown 使用 Crossnote 渲染，可在浏览器中编辑并保存回磁盘。PDF、Word、Excel、JSON、JSON Lines 和 XMind 可在同一页面预览。
 
 - [支持的文件](#支持的文件)
 - [按平台启动](#按平台启动)
@@ -17,6 +17,7 @@
 | Markdown（`.md`、`.markdown`、`.mdx`） | 使用与 Markdown Preview Enhanced 相同的 Crossnote 预览引擎，支持 Mermaid、标题目录和相对路径图片。编辑后可写回原文件。 |
 | PDF（`.pdf`） | 在页面内使用浏览器的 PDF 查看器阅读。 |
 | Word（`.docx`） | 可切换「适应宽度」和「原始大小」，按标题级别在目录中跳转。字体、复杂表格和分页可能与桌面 Word 有差异。旧版 `.doc` 可先转换为 DOCX 或 PDF。 |
+| Excel（`.xlsx`） | 只读查看工作表和单元格，支持切换工作表、按行和列翻页。文件大小上限为 16 MiB。旧版 `.xls` 可先另存为 XLSX。 |
 | JSON（`.json`） | 可切换格式化、原文和自动换行。单文件预览上限为 16 MiB。 |
 | JSON Lines（`.jsonl`） | 按行号分页，每页 100 行，可切换格式化、原文和自动换行。无效行单独标记，单文件预览上限为 16 MiB。 |
 | XMind（`.xmind`） | 可切换工作表、折叠分支和缩放。支持 `content.json` 和 XMind 8 的 `content.xml` 文档，单文件预览上限为 32 MiB。 |
@@ -131,6 +132,7 @@ npm start -- "./Project Docs" ./manuals --port 8081
 - **调整侧栏。** 拖动文件树和阅读区之间的分隔线，或聚焦分隔线后按左右方向键。侧栏宽度保存在当前浏览器。小屏幕可点顶部「目录」展开侧栏。
 - **编辑 Markdown。** 打开 [examples/Welcome.md](examples/Welcome.md) 可试用标题目录和 Mermaid。需要编辑时，在 Markdown 预览里右键，选「编辑 Markdown」→「在预览中编辑」。保存后，修改写回原文件。服务进程需要对该文件有写入权限。
 - **按章节阅读 Word。** 打开 DOCX 后点「目录」，按「标题 1」「标题 2」等样式或文档大纲级别跳转，跟随正文滚动标记当前章节。如果目录为空，可在 Word 里为章节标题应用正式标题样式。
+- **查看 Excel 工作表。** 从左侧文件树或「查找文件」打开 `.xlsx`，用预览顶部的工作表切换和翻页控件查看数据。公式优先显示工作簿中保存的结果。预览不会重新计算公式，复杂样式、合并单元格和图表可能与桌面 Excel 不同。
 
 | 快捷键 | 操作 |
 | --- | --- |

@@ -13,11 +13,11 @@ const emptyView = document.querySelector('#empty-view');
 const recentList = document.querySelector('#recent-documents');
 const recentEmpty = document.querySelector('#recent-empty');
 const viewer = document.querySelector('#view');
-const formats = { markdown: 'Markdown', pdf: 'PDF', docx: 'Word', json: 'JSON', jsonl: 'JSONL', xmind: 'XMind' };
-const icons = { directory: '›', markdown: 'MD', pdf: 'PDF', docx: 'W', json: '{}', jsonl: '{}', xmind: 'XM' };
+const formats = { markdown: 'Markdown', pdf: 'PDF', docx: 'Word', xlsx: 'Excel', json: 'JSON', jsonl: 'JSONL', xmind: 'XMind' };
+const icons = { directory: '›', markdown: 'MD', pdf: 'PDF', docx: 'W', xlsx: 'XL', json: '{}', jsonl: '{}', xmind: 'XM' };
 const extensions = new Map([
   ['md', 'markdown'], ['markdown', 'markdown'], ['mdx', 'markdown'],
-  ['pdf', 'pdf'], ['docx', 'docx'], ['json', 'json'], ['jsonl', 'jsonl'], ['xmind', 'xmind'],
+  ['pdf', 'pdf'], ['docx', 'docx'], ['xlsx', 'xlsx'], ['json', 'json'], ['jsonl', 'jsonl'], ['xmind', 'xmind'],
 ]);
 const recentStorageKey = 'crossnote-docs-server.recent';
 const recentLimit = 8;
@@ -514,10 +514,9 @@ export function openDocument(entry) {
     frame.setAttribute('sandbox', 'allow-scripts');
     frame.src = '/docx.html';
   } else {
-    const isCustomFormat = ['json', 'jsonl', 'xmind'].includes(entry.type);
-    frame.src = isCustomFormat
-      ? urlFor('/formats.html', entry, { type: entry.type })
-      : urlFor(`/view/${entry.type}`, entry);
+    const preview = entry.type === 'xlsx' ? '/xlsx.html' :
+      ['json', 'jsonl', 'xmind'].includes(entry.type) ? '/formats.html' : `/view/${entry.type}`;
+    frame.src = urlFor(preview, entry, preview === '/formats.html' ? { type: entry.type } : undefined);
     frame.addEventListener('load', () => {
       if (entry.type !== 'markdown' || !view.markdownReady) setViewStatus(view, '');
     });

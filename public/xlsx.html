@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'">
+    <title>Excel 预览</title>
+    <link rel="stylesheet" href="/formats.css">
+    <script type="module" src="/xlsx.mjs"></script>
+  </head>
+  <body>
+    <header id="xlsx-toolbar" class="format-toolbar" hidden>
+      <label>工作表 <select id="xlsx-sheet"></select></label>
+      <div id="xlsx-pagination" class="xlsx-pagination" hidden></div>
+      <output id="xlsx-range" class="xlsx-range"></output>
+    </header>
+    <p id="xlsx-status" class="format-status" role="status">正在读取工作簿…</p>
+    <main id="xlsx-content" class="format-content" aria-label="工作表内容" tabindex="0"></main>
+  </body>
+</html>

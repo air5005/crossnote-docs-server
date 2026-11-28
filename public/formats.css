@@ -46,6 +46,22 @@ body { display: flex; flex-direction: column; margin: 0; height: 100vh; }
 .mind-children > .mind-branch::after { bottom: 0; }
 .mind-children > .mind-branch:first-child::before, .mind-children > .mind-branch:last-child::after { border-left: 0; }
 
+.xlsx-pagination, .xlsx-page-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.xlsx-pagination { column-gap: 12px; }
+.xlsx-page-controls { flex-wrap: nowrap; font-size: .82rem; font-variant-numeric: tabular-nums; }
+.xlsx-page-controls button { min-width: 30px; font-size: 1rem; }
+.xlsx-page-controls input { width: 5.3rem; min-height: 32px; border: 1px solid #b8cdc3; border-radius: 6px; padding: 4px 6px; background: #fff; color: inherit; font: inherit; }
+.xlsx-page-controls button:disabled { color: #65766e; }
+.xlsx-range { white-space: nowrap; color: #55685f; }
+.xlsx-grid { border-collapse: separate; border-spacing: 0; font-size: .87rem; }
+.xlsx-grid th, .xlsx-grid td { border-right: 1px solid var(--border); border-bottom: 1px solid var(--border); padding: 5px 9px; }
+.xlsx-grid th { background: #e7f1eb; color: #38564a; font-weight: 600; white-space: nowrap; }
+.xlsx-grid thead th { position: sticky; z-index: 2; top: 0; text-align: center; }
+.xlsx-grid tbody th { position: sticky; z-index: 1; left: 0; text-align: right; }
+.xlsx-grid thead th:first-child { z-index: 3; left: 0; }
+.xlsx-grid td { min-width: 7rem; max-width: 24rem; background: #fff; white-space: pre-wrap; overflow-wrap: anywhere; vertical-align: top; }
+.xlsx-grid tbody tr:nth-child(even) td { background: #f7faf8; }
+
 @media (max-width: 600px) {
   .mind-map { padding: 15px; }
   .mind-card { max-width: 160px; }

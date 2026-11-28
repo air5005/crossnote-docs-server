@@ -16,12 +16,16 @@ const publicFiles = new Map([
   ['/docx.html', ['docx.html', 'text/html; charset=utf-8']],
   ['/docx.js', ['docx.js', 'text/javascript; charset=utf-8']],
   ['/docx-outline.js', ['docx-outline.js', 'text/javascript; charset=utf-8']],
+  ['/xlsx.html', ['xlsx.html', 'text/html; charset=utf-8']],
+  ['/xlsx.mjs', ['xlsx.mjs', 'text/javascript; charset=utf-8']],
+  ['/xlsx-worker.js', ['xlsx-worker.js', 'text/javascript; charset=utf-8']],
   ['/formats.html', ['formats.html', 'text/html; charset=utf-8']],
   ['/formats.mjs', ['formats.mjs', 'text/javascript; charset=utf-8']],
   ['/formats.css', ['formats.css', 'text/css; charset=utf-8']],
 ]);
 
 const previewFormats = new Map([
+  ['xlsx', { contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', maxSize: 16 * 1024 * 1024 }],
   ['json', { contentType: 'application/json; charset=utf-8', maxSize: 16 * 1024 * 1024 }],
   ['jsonl', { contentType: 'application/x-ndjson; charset=utf-8', maxSize: 16 * 1024 * 1024 }],
   ['xmind', { contentType: 'application/vnd.xmind.workbook', maxSize: 32 * 1024 * 1024 }],

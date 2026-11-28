@@ -94,7 +94,7 @@ async function build() {
   const manifest = JSON.parse(await readFile(manifestFile, 'utf8'));
   const dependencies = path.join(project, 'node_modules');
   const requireFromProject = createRequire(manifestFile);
-  for (const specifier of ['crossnote/cli', 'docx-preview', 'jszip/dist/jszip.min.js', 'yaml']) {
+  for (const specifier of ['crossnote/cli', 'docx-preview', 'exceljs/dist/exceljs.min.js', 'jszip/dist/jszip.min.js', 'yaml']) {
     let resolved;
     try {
       resolved = await realpath(requireFromProject.resolve(specifier));
