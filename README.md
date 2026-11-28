@@ -113,6 +113,14 @@ Word 预览默认「适应宽度」。浏览器宽度变化或开关目录时，
 
 默认监听 `127.0.0.1`。按需用 `--host` 向局域网或 VPN 开放。当前没有登录功能，能访问此端口的人可以查看文档和编辑 Markdown，请把端口限制在可信网络。PDF 和 DOCX 提供预览。旧版 Word 文件可先转换为 `.docx` 或 PDF。
 
+## 发布新版本
+
+1. 修改 `package.json` 中的 `version`，提交并推送到 `main`。
+2. 从包含该版本的提交创建对应标签，例如版本 `1.0.5` 对应 `v1.0.5`，然后在 GitHub Releases 发布。
+3. GitHub Actions 会从标签对应的提交构建并测试 Windows x64、Linux x64 和 Lite 包，完成后自动添加到该 Release 的 Assets。可以在 Actions 查看进度。手动运行 `Build portable packages` 可以先验证打包。
+
+公开仓库使用标准托管 Runner，构建免费。Actions 的中转产物保留 1 天，Release 下载包可长期保留。请从 GitHub 网页或使用个人账号认证的 GitHub CLI 发布。若仓库启用了不可变 Release，需在草稿阶段添加附件后再发布。
+
 ## 上游项目
 
 - [Crossnote 0.9.44](https://github.com/shd101wyy/crossnote/tree/0.9.44) 提供 Markdown 预览、Mermaid 渲染和编辑。
