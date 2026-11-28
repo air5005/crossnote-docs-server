@@ -149,7 +149,27 @@ function New-Card([int[]]$widths) {
     return $card
 }
 
-$form = [Windows.Forms.Form]::new()
+$iconFile = Join-Path $project 'windows\CrossnoteDocs.ico'
+$launchFile = Join-Path $project 'CrossnoteDocs.exe'
+if (-not [IO.File]::Exists($launchFile)) {
+    $launchFile = Join-Path $project 'windows\start.cmd'
+}
+$taskbarSource = Join-Path $project 'windows\Taskbar.cs'
+$form = $null
+if ([IO.File]::Exists($taskbarSource)) {
+    try {
+        if (-not ('CrossnoteDocs.TaskbarForm' -as [type])) {
+            Add-Type -TypeDefinition ([IO.File]::ReadAllText($taskbarSource)) `
+                -ReferencedAssemblies 'System.Windows.Forms.dll', 'System.Drawing.dll' -ErrorAction Stop
+        }
+        $form = [CrossnoteDocs.TaskbarForm]::new($iconFile, $launchFile)
+    } catch {
+        Write-Verbose "无法设置 Crossnote 任务栏标识：$($_.Exception.Message)"
+    }
+}
+if (-not $form) {
+    $form = [Windows.Forms.Form]::new()
+}
 $form.Text = 'Crossnote 文档服务'
 $form.Font = $uiFont
 $form.ForeColor = $colors.Text
@@ -162,7 +182,6 @@ $form.MinimumSize = [Drawing.Size]::new(650, 580)
 
 $appIcon = [Drawing.SystemIcons]::Application
 $loadedIcon = $null
-$iconFile = Join-Path $project 'windows\CrossnoteDocs.ico'
 if ([IO.File]::Exists($iconFile)) {
     try {
         $loadedIcon = [Drawing.Icon]::new($iconFile)
