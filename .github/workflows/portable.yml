@@ -2,6 +2,8 @@ name: Build portable packages
 
 on:
   workflow_dispatch:
+  release:
+    types: [published]
   push:
     branches: [main]
     paths:
@@ -21,7 +23,36 @@ permissions:
   contents: read
 
 jobs:
+  version:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - id: check
+        name: Validate package version and release tag
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(jq -er '.version | strings' package.json)
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
+            echo '::error::Use a package.json version such as 1.0.5 or 1.0.5-rc.1.'
+            exit 1
+          fi
+          if [[ "$GITHUB_EVENT_NAME" == release && "$RELEASE_TAG" != "v$version" ]]; then
+            echo "::error::The release tag must match package.json. Expected v$version in the tagged commit."
+            exit 1
+          fi
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+
   portable:
+    needs: version
     strategy:
       fail-fast: false
       matrix:
@@ -40,6 +71,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -63,19 +95,19 @@ jobs:
           name: ${{ env.PACKAGE_NAME }}
           path: dist/${{ env.PACKAGE_NAME }}.${{ matrix.extension }}
           if-no-files-found: error
+          retention-days: 1
           compression-level: 0
 
-  lite-1-0-4:
-    if: >-
-      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-      github.event.before == '0eb9fa56dbddbf39b058685b213b452eb70dc534' &&
-      github.event.head_commit.message == 'Release v1.0.4'
-    needs: portable
+  lite:
+    needs: [version, portable]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    env:
+      LITE_NAME: crossnote-docs-server-v${{ needs.version.outputs.version }}-lite
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -88,7 +120,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          lite=crossnote-docs-server-v1.0.4-lite
+          lite=$LITE_NAME
           windows=release-assets/crossnote-docs-server-windows-x64.zip
           stage=$(mktemp -d)
           git archive --prefix="$lite/" "$GITHUB_SHA" -- \
@@ -108,15 +140,19 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: crossnote-docs-server-lite
-          path: release-assets/crossnote-docs-server-v1.0.4-lite.zip
+          path: release-assets/${{ env.LITE_NAME }}.zip
           if-no-files-found: error
+          retention-days: 1
           compression-level: 0
 
-  release-1-0-4:
-    needs: [portable, lite-1-0-4]
+  release:
+    if: github.event_name == 'release'
+    needs: [version, portable, lite]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    concurrency: release-v1.0.4
+    concurrency:
+      group: release-assets-${{ github.event.release.id }}
+      cancel-in-progress: false
     permissions:
       contents: write
     steps:
@@ -125,17 +161,19 @@ jobs:
           pattern: crossnote-docs-server-*
           merge-multiple: true
           path: release-assets
-      - name: Publish v1.0.4 with Windows, Linux and Lite packages
+      - name: Attach packages to the published release
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ github.event.release.id }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          PACKAGE_VERSION: ${{ needs.version.outputs.version }}
         shell: bash
         run: |
           set -euo pipefail
-          tag=v1.0.4
-          version=${tag#v}
+          version=$PACKAGE_VERSION
           windows=release-assets/crossnote-docs-server-windows-x64.zip
           linux=release-assets/crossnote-docs-server-linux-x64.tar.gz
-          lite_name=crossnote-docs-server-$tag-lite
+          lite_name=crossnote-docs-server-v$version-lite
           lite=release-assets/$lite_name.zip
           unzip -p "$windows" crossnote-docs-server-windows-x64/package.json |
             jq -e --arg version "$version" '.version == $version' >/dev/null
@@ -143,23 +181,36 @@ jobs:
             jq -e --arg version "$version" '.version == $version' >/dev/null
           unzip -p "$lite" "$lite_name/package.json" |
             jq -e --arg version "$version" '.version == $version' >/dev/null
-          if ! gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
-              -f "ref=refs/tags/$tag" -f "sha=$GITHUB_SHA" >/dev/null; then
-            test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq .object.sha)" = "$GITHUB_SHA"
+          endpoint="repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID"
+          release=$(gh api "$endpoint")
+          if ! jq -e --arg tag "$RELEASE_TAG" '.tag_name == $tag and .draft == false' <<< "$release" >/dev/null; then
+            echo '::error::The published release no longer matches the triggering event.'
+            exit 1
           fi
-          gh release create "$tag" "$windows" "$linux" "$lite" \
-            --repo "$GITHUB_REPOSITORY" --verify-tag --title "Crossnote Docs Server $tag" \
-            --notes-file - <<'NOTES'
-          本版更新了 Windows 管理窗口，并改善了网页文件树定位。
-
-          - Windows 管理窗口重新组织了服务设置、文档目录和日志。启动器、窗口和托盘统一使用新图标。
-          - `CrossnoteDocs.exe --start` 可用已保存的 YAML 启动服务，也可在 `--start` 后指定配置文件路径。
-          - 打开文档或切换标签时，网页会展开目录并高亮当前文件。在长目录中，列表末尾的文件也能滚到侧栏中间。
-
-          ### 下载与升级
-
-          - Windows x64 便携版解压 ZIP 后，双击 `CrossnoteDocs.exe` 并点击「启动服务」。
-          - Linux x64 升级时，先在旧目录执行 `./crossnote.sh stop`，将 `config.yaml` 复制到新目录。进入新目录后执行 `./crossnote.sh start --config ./config.yaml`。
-          - 两个便携包均已内置 Node.js 和运行依赖，解压后即可启动。
-          - Lite 包包含源码和 Windows 启动器，需要先安装 Node.js 22 或更高版本，再在解压目录运行 `npm install --omit=dev`。Windows PowerShell 可用 `npm.cmd install --omit=dev`。
-          NOTES
+          uploaded() {
+            jq -e --arg name "$1" 'any(.assets[]; .name == $name and .state == "uploaded" and .size > 0)' > /dev/null
+          }
+          assets=("$windows" "$linux" "$lite")
+          missing=()
+          for asset in "${assets[@]}"; do
+            name=${asset##*/}
+            if uploaded "$name" <<< "$release"; then
+              continue
+            fi
+            if jq -e --arg name "$name" 'any(.assets[]; .name == $name)' <<< "$release" >/dev/null; then
+              echo "::error::An incomplete asset named $name exists. Remove it from the release, then rerun."
+              exit 1
+            fi
+            missing+=("$asset")
+          done
+          if (( ${#missing[@]} )); then
+            if jq -e '.immutable == true' <<< "$release" >/dev/null; then
+              echo '::error::This release is immutable. Its assets must be attached while it is a draft.'
+              exit 1
+            fi
+            gh release upload "$RELEASE_TAG" "${missing[@]}" --repo "$GITHUB_REPOSITORY"
+            release=$(gh api "$endpoint")
+          fi
+          for asset in "${assets[@]}"; do
+            uploaded "${asset##*/}" <<< "$release"
+          done
