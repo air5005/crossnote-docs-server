@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { connect } from 'node:net';
 import os from 'node:os';
@@ -19,20 +19,25 @@ async function testSSH(port = 0) {
   const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
   const hostKey = privateKey.export({ type: 'pkcs1', format: 'pem' });
   const fingerprint = 'SHA256:' + createHash('sha256').update(utils.parseKey(hostKey).getPublicSSH()).digest('base64').replace(/=+$/, '');
-  const trace = { auth: [], commands: [], received: [], connections: new Set() };
+  const trace = { auth: [], commands: [], received: [], roots: [], listed: [], handles: 0, connections: new Set() };
   const installed = new Map();
   const configs = new Map();
   const agent = createServer((request, response) => {
-    if (!configs.has(request.headers.authorization)) return response.writeHead(401).end();
-    if (request.url === '/v1/info') return response.end('{"protocol":1}');
-    if (request.url === '/v1/tree?path=') return response.end('{"entries":[]}');
-    if (request.url === '/v1/search?q=hang') return;
-    if (request.url === '/v1/file?path=stream.md') {
+    const config = configs.get(request.headers.authorization);
+    if (!config) return response.writeHead(401).end();
+    const url = new URL(request.url, 'http://localhost');
+    if (url.pathname === '/v1/info') return response.end(JSON.stringify({ protocol: 1, multiRoot: !trace.legacy }));
+    const root = config.roots.find((item) => item.id === url.searchParams.get('root'));
+    if (!root) return response.writeHead(404).end();
+    if (url.pathname === '/v1/tree' && url.searchParams.get('path') === '') return response.end(JSON.stringify({ path: root.path }));
+    if (url.pathname === '/v1/search' && url.searchParams.get('q') === 'hang') return;
+    if (url.pathname === '/v1/file' && url.searchParams.get('path') === 'stream.md') {
       response.writeHead(200, { 'content-length': '6' }).write('abc');
       setTimeout(() => response.end('def'), 50);
       return;
     }
-    if (request.url === '/v1/file?path=note.md' && request.headers.range === 'bytes=0-2' && !request.headers.cookie) {
+    if (url.pathname === '/v1/file' && url.searchParams.get('path') === 'note.md' &&
+        request.headers.range === 'bytes=0-2' && !request.headers.cookie) {
       return response.writeHead(206, { 'content-range': 'bytes 0-2/5' }).end('abc');
     }
     response.writeHead(404).end();
@@ -79,12 +84,26 @@ async function testSSH(port = 0) {
           let bearer;
           channel.on('data', (chunk) => {
             message += chunk;
-            if (message.includes('\n')) {
-              const config = JSON.parse(message);
-              bearer = 'Bearer ' + config.token;
-              configs.set(bearer, config);
-              trace.received.push(config);
-              channel.write(JSON.stringify({ event: 'listening', port: nodePort }) + '\n');
+            let newline;
+            while ((newline = message.indexOf('\n')) !== -1) {
+              const command = JSON.parse(message.slice(0, newline));
+              message = message.slice(newline + 1);
+              if (!bearer) {
+                bearer = 'Bearer ' + command.token;
+                configs.set(bearer, command);
+                trace.received.push(command);
+                channel.write(JSON.stringify({ event: 'listening', port: nodePort }) + '\n');
+              } else {
+                assert.equal(command.action, 'roots');
+                const ok = !command.roots.some((root) => root.path === '/denied');
+                if (ok) {
+                  trace.roots.push(command.roots);
+                  configs.get(bearer).roots = command.roots;
+                }
+                if (!trace.holdRootAck) {
+                  channel.write(JSON.stringify({ event: 'roots', requestId: command.requestId, ok }) + '\n');
+                }
+              }
             }
           });
           channel.on('end', () => {
@@ -101,9 +120,11 @@ async function testSSH(port = 0) {
         }
         reject();
       });
-      session.on('sftp', (acceptSFTP) => {
+      function serveSFTP(acceptSFTP) {
         const sftp = acceptSFTP();
+        const status = utils.sftp.STATUS_CODE;
         let destination;
+        let reading;
         sftp.on('OPEN', (request, file) => {
           assert.ok(installed.has(file));
           destination = file;
@@ -120,7 +141,31 @@ async function testSSH(port = 0) {
           assert.equal(attributes.mode & 0o777, 0o700);
           sftp.status(request, utils.sftp.STATUS_CODE.OK);
         });
-        sftp.on('CLOSE', (request) => sftp.status(request, utils.sftp.STATUS_CODE.OK));
+        sftp.on('OPENDIR', (request, directory) => {
+          trace.listed.push(directory);
+          if (directory !== '/data') return sftp.status(request, status.NO_SUCH_FILE);
+          reading = false;
+          trace.handles++;
+          sftp.handle(request, Buffer.from([1]));
+        });
+        sftp.on('READDIR', (request) => {
+          if (reading) return sftp.status(request, status.EOF);
+          reading = true;
+          const dirs = ['Beta', 'Blue', '..', 'Other'].map((filename) => ({ filename, longname: filename, attrs: { mode: 0o40755 } }));
+          sftp.name(request, [...dirs,
+            { filename: 'Binary.txt', longname: 'Binary.txt', attrs: { mode: 0o100644 } },
+            { filename: 'BrokenLink', longname: 'BrokenLink', attrs: { mode: 0o120755 } },
+          ]);
+        });
+        sftp.on('CLOSE', (request, handle) => {
+          if (handle[0] === 1) trace.handles--;
+          sftp.status(request, status.OK);
+        });
+        return sftp;
+      }
+      session.on('sftp', (acceptSFTP) => {
+        if (trace.delaySFTP) trace.completeSFTP = () => once(serveSFTP(acceptSFTP), 'close');
+        else serveSFTP(acceptSFTP);
       });
     });
     client.on('tcpip', (accept, reject, { destIP, destPort }) => {
@@ -176,9 +221,10 @@ test('requires and pins the host key, forwards read-only HTTP, and persists a cr
   const [{ id, ...saved }] = registry.list();
   assert.deepEqual(saved, {
     name: source.name, host: source.host, port: server.port, username: source.username, directory: source.directory,
+    directories: [source.directory], roots: [{ id, path: source.directory }],
     fingerprint: server.fingerprint, online: true,
   });
-  assert.equal(server.trace.received[0].directory, source.directory);
+  assert.deepEqual(server.trace.received[0].roots, [{ id, path: source.directory }]);
   assert.equal(typeof server.trace.received[0].token, 'string');
   assert.ok(server.trace.received[0].token.length >= 32);
   const range = await registry.request(id, '/v1/file?path=note.md', {
@@ -233,6 +279,91 @@ test('requires and pins the host key, forwards read-only HTTP, and persists a cr
   assert.deepEqual(server.trace.auth, []);
   await reloaded.remove(id);
   assert.deepEqual(reloaded.list(), []);
+});
+
+test('migrates roots, applies and rolls back live edits, and lists real SFTP folders', { timeout: 30_000 }, async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'crossnote-ssh-roots-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const configPath = path.join(root, 'config.yaml');
+  const sidecar = configPath + '.remote.json';
+  const binariesDirectory = path.join(root, 'agents');
+  await mkdir(path.join(binariesDirectory, 'linux-x64'), { recursive: true });
+  await writeFile(path.join(binariesDirectory, 'linux-x64', 'crossnote-node'), bundle);
+  const server = await testSSH();
+  t.after(() => server.close());
+  const connection = { ...source, port: server.port };
+  const empty = await createRemoteRegistry({ binariesDirectory });
+  t.after(() => empty.close());
+
+  await assert.rejects(empty.suggestDirectories({ ...connection, directory: '/data/B' }),
+    { code: 'HOST_KEY_REQUIRED', fingerprint: server.fingerprint });
+  assert.deepEqual(server.trace.auth, []);
+  assert.deepEqual(await empty.suggestDirectories({ ...connection, directory: '/data/B', fingerprint: server.fingerprint }),
+    ['/data/Beta', '/data/Blue']);
+  assert.deepEqual(server.trace.listed, ['/data']);
+  assert.equal(server.trace.handles, 0);
+  assert.deepEqual(server.trace.commands, []);
+
+  server.trace.legacy = true;
+  await assert.rejects(empty.deploy({ ...connection, fingerprint: server.fingerprint }), { code: 'REMOTE_AGENT_LEGACY' });
+  server.trace.legacy = false;
+
+  const id = '00000000-0000-4000-8000-000000000001';
+  const { password: unused, ...profile } = connection;
+  await writeFile(sidecar, JSON.stringify({ version: 1, profiles: [{ ...profile, id, fingerprint: server.fingerprint }] }));
+  const registry = await createRemoteRegistry({ configPath, binariesDirectory });
+  t.after(() => registry.close());
+  assert.deepEqual(registry.mounts(), [{ id, name: source.name, online: false }]);
+  await registry.deploy({ ...connection, id });
+  const authBefore = server.trace.auth.length;
+  assert.deepEqual(await registry.suggestDirectories({ id, directory: '/data/' }), ['/data/Beta', '/data/Blue', '/data/Other']);
+  assert.deepEqual(await registry.suggestDirectories({ id, directory: '/missing/' }), []);
+  assert.equal(server.trace.auth.length, authBefore);
+  await assert.rejects(registry.suggestDirectories({ id, host: '127.0.0.2', directory: '/' }), { status: 400 });
+  server.trace.delaySFTP = true;
+  await assert.rejects(registry.suggestDirectories({ id, directory: '/data/' }), { code: 'SSH_SFTP_TIMEOUT' });
+  assert.equal(registry.mounts()[0].online, true);
+  await assert.rejects(registry.suggestDirectories({ id, directory: '/data/' }), { code: 'REMOTE_BUSY' });
+  const unaffected = await registry.request(id, '/v1/tree?path=');
+  assert.deepEqual(JSON.parse(await text(unaffected)), { path: source.directory });
+  server.trace.delaySFTP = false;
+  await server.trace.completeSFTP();
+  assert.deepEqual(await registry.suggestDirectories({ id, directory: '/data/B' }), ['/data/Beta', '/data/Blue']);
+  assert.equal(server.trace.handles, 0);
+
+  await registry.setDirectories(id, ['/team/a/docs', source.directory, '/team/b/docs', '/team/b/docs/']);
+  const [first, original, last] = registry.list()[0].roots;
+  assert.equal(original.id, id);
+  assert.notEqual(first.id, last.id);
+  assert.notEqual(registry.mounts()[0].name, registry.mounts()[2].name);
+  const tree = await registry.request(last.id, '/v1/tree?root=' + first.id + '&root=other&path=');
+  assert.deepEqual(JSON.parse(await text(tree)), { path: last.path });
+  await assert.rejects(registry.setDirectories(id, ['/denied']), { code: 'REMOTE_ROOTS_REJECTED' });
+  assert.deepEqual(registry.list()[0].roots, [first, original, last]);
+
+  await rename(sidecar, sidecar + '.saved');
+  await mkdir(sidecar);
+  try {
+    await assert.rejects(registry.setDirectories(id, ['/failed-persistence']), { code: 'REMOTE_CONFIG_WRITE_FAILED' });
+    assert.deepEqual(registry.list()[0].roots, [first, original, last]);
+    assert.deepEqual(server.trace.roots.at(-1), [first, original, last]);
+  } finally {
+    await rm(sidecar, { recursive: true, force: true });
+    await rename(sidecar + '.saved', sidecar);
+  }
+  await registry.setDirectories(id, [last.path]);
+  assert.deepEqual(registry.list()[0].roots, [last]);
+  assert.deepEqual(registry.mounts(), [{ id: last.id, name: source.name, online: true }]);
+  await assert.rejects(registry.request(id, '/v1/tree?path='), { code: 'REMOTE_NOT_FOUND' });
+  await registry.setDirectories(id, []);
+  assert.deepEqual(registry.mounts(), []);
+  assert.equal(registry.list()[0].online, true);
+  await registry.disconnect(id);
+  await registry.setDirectories(id, ['/offline']);
+  assert.deepEqual(registry.list()[0].directories, ['/offline']);
+  const savedRow = JSON.parse(await readFile(sidecar, 'utf8')).profiles[0];
+  assert.equal(savedRow.roots[0].path, '/offline');
+  assert.equal(savedRow.password, undefined);
 });
 
 async function text(stream) {

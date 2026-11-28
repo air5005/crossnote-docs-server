@@ -56,9 +56,12 @@ test('serves a remote-only Windows library and accepts management only on the pr
     assert.deepEqual(await (await fetch(new URL('/api/tree', url))).json(), { entries: [], roots: [] });
     assert.deepEqual(await send({ action: 'list', requestId: 'fixture-list' }),
       { event: 'remote-result', requestId: 'fixture-list', ok: true, result: [] });
+    const missing = await send({ action: 'directories', id: 'missing', source: { directories: [] }, requestId: 'fixture-dirs' });
+    assert.equal(missing.code, 'REMOTE_NOT_FOUND');
     const secret = '测试口令-仅通过本机管道';
     const source = { name: '远程节点', host: 'not-an-ip.test', port: 22, username: 'fixture', password: secret, directory: '/docs' };
     assert.equal((await send({ action: 'deploy', requestId: 'fixture-deploy', source })).ok, false);
+    assert.equal((await send({ action: 'suggest', requestId: 'fixture-suggest', source })).code, 'REMOTE_INVALID');
     assert.equal((await fetch(new URL('/api/remote/deploy', url), {
       method: 'POST', headers: { Origin: url, 'Content-Type': 'application/json' }, body: '{}',
     })).status, 404);

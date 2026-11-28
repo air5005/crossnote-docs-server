@@ -47,9 +47,15 @@ test('mounts read-only remote files alongside local files and tolerates disconne
     }
   }));
   let online = true;
+  let additionalRoot = false;
+  const requestedIds = [];
   const remoteRegistry = {
-    list: () => [{ id: 'one', name: 'Linux', online, directory: '/private' }],
-    request: (_id, endpoint, options) => new Promise((resolve, reject) => {
+    mounts: () => [
+      { id: 'one', name: 'Linux', online },
+      ...(additionalRoot ? [{ id: 'extras', name: 'Linux · Extras', online }] : []),
+    ],
+    request: (id, endpoint, options) => new Promise((resolve, reject) => {
+      requestedIds.push(id);
       request(new URL(endpoint, upstream), options, resolve).once('error', reject).end();
     }),
   };
@@ -88,6 +94,17 @@ test('mounts read-only remote files alongside local files and tolerates disconne
   assert.equal(pdf.headers.get('content-range'), 'bytes 0-3/8');
   assert.equal(await pdf.text(), '%PDF');
   assert.equal((await get('/api/format', { ...remote, path: 'big.json' })).status, 413);
+
+  additionalRoot = true;
+  const twoRoots = await (await get('/api/remote-status')).json();
+  assert.deepEqual(twoRoots.roots.map(({ key }) => key), ['remote:one', 'remote:extras']);
+  const extra = await (await get('/api/tree', { root: 'remote:extras' })).json();
+  assert.equal(extra.entries[0].rootKey, 'remote:extras');
+  assert.equal(requestedIds.at(-1), 'extras');
+  const allMatches = await (await get('/api/search', { q: 'guide' })).json();
+  assert.ok(allMatches.entries.some(({ rootKey }) => rootKey === 'remote:extras'));
+  additionalRoot = false;
+  assert.equal((await get('/api/tree', { root: 'remote:extras' })).status, 404);
 
   online = false;
   assert.equal((await (await get('/api/tree')).json()).roots[1].online, false);

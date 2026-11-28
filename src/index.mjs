@@ -14,7 +14,7 @@ const require = createRequire(import.meta.url);
 async function handleManagerLine(line, remoteRegistry) {
   // This control channel is the private, redirected stdin of the Windows child.
   // Keep its input out of HTTP, arguments, and diagnostic logs.
-  if (line.length > 65_536) return;
+  if (line.length > 1024 * 1024) return;
   let command;
   try {
     command = JSON.parse(line);
@@ -27,11 +27,13 @@ async function handleManagerLine(line, remoteRegistry) {
   try {
     if (!remoteRegistry) throw new Error('远端节点配置无法加载，请查看运行日志');
     if (action === 'deploy') await remoteRegistry.deploy(source);
+    else if (action === 'directories') await remoteRegistry.setDirectories(id, source?.directories);
+    else if (action === 'suggest') reply.result = await remoteRegistry.suggestDirectories(source);
     else if (action === 'remove') await remoteRegistry.remove(id);
     else if (action === 'disconnect') await remoteRegistry.disconnect(id);
     else if (action !== 'list') throw new Error('未知的远端节点操作');
     reply.ok = true;
-    reply.result = remoteRegistry.list();
+    reply.result ??= remoteRegistry.list();
   } catch (error) {
     reply.ok = false;
     reply.error = error.message;

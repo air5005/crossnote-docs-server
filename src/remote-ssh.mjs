@@ -6,6 +6,7 @@ import path from 'node:path';
 import ssh2 from 'ssh2';
 
 const { Client } = ssh2;
+const { STATUS_CODE } = ssh2.utils.sftp;
 const hostKeyPattern = /^SHA256:[A-Za-z0-9+/]{43}$/;
 const idPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const agentPaths = new Set(['/v1/info', '/v1/tree', '/v1/search', '/v1/file']);
@@ -31,10 +32,8 @@ function requiredText(value, name, maxBytes, allowControls = false) {
   return value;
 }
 
-function normalizeProfile(source) {
-  if (!source || typeof source !== 'object' || Array.isArray(source)) throw invalid('远程文档库配置无效');
-  const name = requiredText(source.name, '名称', 256).trim();
-  const inputHost = requiredText(source.host, 'SSH IP 地址', 64).trim();
+function normalizeConnection({ host: address, port: inputPort = 22, username }) {
+  const inputHost = requiredText(address, 'SSH IP 地址', 64).trim();
   const unwrapped = inputHost.startsWith('[') && inputHost.endsWith(']') ? inputHost.slice(1, -1) : inputHost;
   const addressType = isIP(unwrapped);
   if (!addressType || unwrapped.includes('%')) throw invalid('SSH 主机需要 IPv4 或 IPv6 地址');
@@ -45,22 +44,54 @@ function normalizeProfile(source) {
     host = [result >>> 24, result >>> 16 & 255, result >>> 8 & 255, result & 255].join('.');
   }
 
-  const inputPort = source.port ?? 22;
   if ((typeof inputPort !== 'number' && typeof inputPort !== 'string') ||
       !/^\d+$/.test(String(inputPort)) || Number(inputPort) < 1 || Number(inputPort) > 65535) {
     throw invalid('SSH 端口需要 1 到 65535 之间的整数');
   }
 
-  const username = requiredText(source.username, 'SSH 用户名', 256);
-  const directory = requiredText(source.directory, '远程路径', 4096, true);
-  if (!path.posix.isAbsolute(directory)) throw invalid('远程目录需要以 / 开头的绝对路径');
-  const id = source.id ?? randomUUID();
-  if (typeof id !== 'string' || !idPattern.test(id)) throw invalid('远程文档库编号无效');
-  const fingerprint = source.fingerprint || undefined;
+  return { host, port: Number(inputPort), username: requiredText(username, 'SSH 用户名', 256) };
+}
+
+function normalizeFingerprint(value) {
+  const fingerprint = value || undefined;
   if (fingerprint !== undefined && (typeof fingerprint !== 'string' || !hostKeyPattern.test(fingerprint))) {
     throw invalid('SSH 主机指纹格式无效');
   }
-  return { id, name, host, port: Number(inputPort), username, directory, fingerprint };
+  return fingerprint;
+}
+
+function normalizeProfile(source) {
+  if (!source || typeof source !== 'object' || Array.isArray(source)) throw invalid('远程文档库配置无效');
+  const name = requiredText(source.name, '名称', 256).trim();
+  const id = source.id ?? randomUUID();
+  if (typeof id !== 'string' || !idPattern.test(id)) throw invalid('远程文档库编号无效');
+  return { id, name, ...normalizeConnection(source), fingerprint: normalizeFingerprint(source.fingerprint) };
+}
+
+function remotePath(value) {
+  const directory = requiredText(value, '远程路径', 4096, true);
+  if (!path.posix.isAbsolute(directory)) throw invalid('远程目录需要以 / 开头的绝对路径');
+  return directory;
+}
+
+function normalizeDirectories(directories) {
+  if (!Array.isArray(directories) || directories.length > 64) throw invalid('远程文档库最多支持 64 个目录');
+  return [...new Set(directories.map((directory) => remotePath(directory).replace(/\/+$/, '') || '/'))];
+}
+
+function buildRoots(directories, previous, firstId) {
+  const ids = new Map(previous?.map((root) => [root.path, root.id]));
+  return directories.map((directory, index) => ({
+    id: ids.get(directory) ?? (index === 0 && firstId ? firstId : randomUUID()),
+    path: directory,
+  }));
+}
+
+function passwordBuffer(value) {
+  if (typeof value !== 'string' || !value.length || Buffer.byteLength(value) > 16_384) {
+    throw invalid('需要有效的 SSH 密码');
+  }
+  return Buffer.from(value);
 }
 
 function hostIdentity({ host, port }) {
@@ -74,8 +105,20 @@ async function loadProfiles(file) {
     if (value?.version !== 1 || !Array.isArray(value.profiles)) throw new Error();
     const result = new Map();
     const keys = new Map();
+    const mountIds = new Set();
     for (const row of value.profiles) {
       const profile = normalizeProfile(row);
+      if (row.roots === undefined) {
+        profile.roots = buildRoots(normalizeDirectories([row.directory]), undefined, profile.id);
+      } else {
+        const directories = normalizeDirectories(row.roots.map((root) => root.path));
+        if (directories.length !== row.roots.length) throw new Error();
+        profile.roots = row.roots.map((root, index) => ({ id: root.id, path: directories[index] }));
+      }
+      for (const root of profile.roots) {
+        if (typeof root.id !== 'string' || !idPattern.test(root.id) || mountIds.has(root.id)) throw new Error();
+        mountIds.add(root.id);
+      }
       const identity = hostIdentity(profile);
       if (!row.id || !profile.fingerprint || result.has(profile.id) ||
           (keys.has(identity) && keys.get(identity) !== profile.fingerprint)) throw new Error();
@@ -246,36 +289,142 @@ async function uploadBinary(client, binary, destination) {
   }
 }
 
-function agentPort(channel, directory, token) {
+function abortable(operation, signal) {
   return new Promise((resolve, reject) => {
-    let line = '';
-    const fail = () => reject(remoteError('REMOTE_AGENT_FAILED', '远程节点启动失败，请确认目录能由 SSH 用户读取'));
-    function read(chunk) {
-      line += chunk;
-      if (line.length > 4096) {
-        fail();
-        channel.destroy();
-        return;
-      }
-      const newline = line.indexOf('\n');
-      if (newline === -1) return;
-      try {
-        const message = JSON.parse(line.slice(0, newline));
-        if (message?.event !== 'listening' || !Number.isInteger(message.port) || message.port < 1 || message.port > 65535) {
-          throw new Error();
-        }
-        resolve(message.port);
-      } catch {
-        fail();
-      } finally {
-        channel.removeListener('data', read);
-        channel.resume();
+    const abort = () => reject(signal.reason);
+    if (signal.aborted) abort();
+    else signal.addEventListener('abort', abort, { once: true });
+    operation.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
+  });
+}
+
+async function listSFTPDirectories(session, directory, signal) {
+  const typed = remotePath(directory || '/');
+  const trailing = typed.endsWith('/');
+  const folder = trailing ? typed.replace(/\/+$/, '') || '/' : path.posix.dirname(typed);
+  const prefix = trailing ? '' : path.posix.basename(typed);
+  const message = '无法读取远程目录列表，请检查 SSH 账号权限';
+  if (session.sftpBusy) throw remoteError('REMOTE_BUSY', '远程目录查询正在处理，请稍后重试', 503);
+  session.sftpBusy = true;
+  const release = () => { session.sftpBusy = false; };
+  function closeChannel(sftp) {
+    try {
+      sftp.end();
+    } finally {
+      release();
+    }
+  }
+  const opening = sshCall((done) => session.client.sftp(done), 'SSH_SFTP_FAILED', message);
+  let sftp;
+  try {
+    sftp = await abortable(opening, signal);
+  } catch (error) {
+    if (signal.aborted) {
+      // Retain one slot until a delayed subsystem can be closed from this session.
+      opening.then(closeChannel, release).catch(release);
+    } else release();
+    throw error;
+  }
+  sftp.on('error', () => {});
+  function call(operation, ignoredCode) {
+    return abortable(sshCall((done) => operation((error, result) => {
+      done(error && error.code === ignoredCode ? null : error, result);
+    }), 'SSH_SFTP_DIRECTORY_FAILED', message), signal);
+  }
+  let handle;
+  try {
+    handle = await call((done) => sftp.opendir(folder, done), STATUS_CODE.NO_SUCH_FILE);
+    if (!handle) return [];
+    const candidates = new Set();
+    let scanned = 0;
+    for (let pages = 0; pages < 128 && scanned < 4096 && candidates.size < 25; pages++) {
+      const entries = await call((done) => sftp.readdir(handle, done), STATUS_CODE.EOF);
+      if (!entries) break;
+      for (const { filename, attrs } of entries) {
+        if (++scanned > 4096 || candidates.size === 25) break;
+        if (!attrs?.isDirectory() || !filename || filename === '.' || filename === '..' ||
+            filename.includes('/') || filename.includes('\0') || !filename.startsWith(prefix)) continue;
+        const candidate = (folder === '/' ? '' : folder) + '/' + filename;
+        if (Buffer.byteLength(candidate) <= 4096) candidates.add(candidate);
       }
     }
+    return [...candidates].sort((left, right) => left.localeCompare(right));
+  } finally {
+    if (handle) await call((done) => sftp.close(handle, done)).catch(() => {});
+    closeChannel(sftp);
+    signal.throwIfAborted();
+  }
+}
+
+function agentPort(session, roots, installDirectory) {
+  const { channel, token } = session;
+  return new Promise((resolve, reject) => {
+    let line = '';
+    let started = false;
+    function fail() {
+      reject(remoteError('REMOTE_AGENT_FAILED', '远程节点启动失败，请确认目录能由 SSH 用户读取'));
+      session.rootChange?.finish(remoteError('REMOTE_UNAVAILABLE', '远程节点连接已中断'));
+    }
+    channel.setEncoding('utf8');
+    channel.on('data', (chunk) => {
+      line += chunk;
+      let newline;
+      while ((newline = line.indexOf('\n')) !== -1 && newline <= 16_384) {
+        const event = line.slice(0, newline);
+        line = line.slice(newline + 1);
+        try {
+          const message = JSON.parse(event);
+          if (!started) {
+            if (message?.event !== 'listening' || !Number.isInteger(message.port) || message.port < 1 || message.port > 65535) {
+              throw new Error();
+            }
+            started = true;
+            resolve(message.port);
+          } else if (message?.event === 'roots' && session.rootChange?.id === message.requestId) {
+            if (typeof message.ok !== 'boolean') throw new Error();
+            session.rootChange.finish(message.ok ? null
+              : remoteError('REMOTE_ROOTS_REJECTED', '远程节点无法读取选定的目录，请检查 SSH 账号权限', 422));
+          }
+        } catch {
+          fail();
+          channel.destroy();
+          return;
+        }
+      }
+      if (line.length > 16_384) {
+        fail();
+        channel.destroy();
+      }
+    });
     channel.on('error', fail);
     channel.once('close', fail);
-    channel.on('data', read);
-    channel.write(JSON.stringify({ directory, token }) + '\n');
+    // A stale single-root binary gets a private directory and can identify its capability.
+    // The current helper uses the explicit roots array, including an empty one.
+    channel.write(JSON.stringify({ roots, token, directory: installDirectory }) + '\n');
+  });
+}
+
+function updateAgentRoots(session, roots) {
+  return new Promise((resolve, reject) => {
+    const id = randomUUID();
+    function finish(error) {
+      clearTimeout(timer);
+      session.rootChange = undefined;
+      if (error) reject(error);
+      else resolve();
+    }
+    const timer = setTimeout(() => {
+      finish(remoteError('REMOTE_ROOTS_TIMEOUT', '更新远程目录超时，已断开此节点', 504));
+      void stopSession(session);
+    }, 5_000);
+    timer.unref();
+    session.rootChange = { id, finish };
+    try {
+      session.channel.write(JSON.stringify({ action: 'roots', requestId: id, roots }) + '\n');
+    } catch {
+      finish(remoteError('REMOTE_UNAVAILABLE', '远程节点连接已中断'));
+      void stopSession(session);
+    }
   });
 }
 
@@ -307,8 +456,14 @@ function requestEndpoint(endpoint, method, headers) {
     typeof value === 'string' && requestHeaders.has(name.toLowerCase()) ? [[name.toLowerCase(), value]] : []));
 }
 
-async function requestAgent(session, endpoint, { method = 'GET', headers, signal, timeout = 60_000 } = {}) {
+async function requestAgent(session, endpoint, { method = 'GET', headers, signal, timeout = 60_000 } = {}, root) {
   const forwarded = requestEndpoint(endpoint, method, headers);
+  if (root) {
+    const queryAt = endpoint.indexOf('?');
+    const parameters = new URLSearchParams(queryAt === -1 ? '' : endpoint.slice(queryAt + 1));
+    parameters.set('root', root);
+    endpoint = (queryAt === -1 ? endpoint : endpoint.slice(0, queryAt)) + '?' + parameters;
+  }
   if (!Number.isInteger(timeout) || timeout < 1 || timeout > 300_000) throw invalid('远程请求超时值无效');
   signal?.throwIfAborted();
   const deadline = AbortSignal.timeout(timeout);
@@ -378,21 +533,26 @@ async function requestAgent(session, endpoint, { method = 'GET', headers, signal
 
 async function verifyAgent(session, signal) {
   const response = await requestAgent(session, '/v1/info', { signal, timeout: 6_000 });
+  let info;
   try {
     let output = '';
     for await (const part of response) {
       output += part;
       if (output.length > 4096) throw new Error();
     }
-    if (response.statusCode !== 200 || JSON.parse(output)?.protocol !== 1) throw new Error();
+    info = JSON.parse(output);
+    if (response.statusCode !== 200 || info?.protocol !== 1) throw new Error();
   } catch {
     throw remoteError('REMOTE_AGENT_PROTOCOL', '远程节点的协议版本不受支持');
   } finally {
     response.destroy();
   }
+  if (info.multiRoot !== true) {
+    throw remoteError('REMOTE_AGENT_LEGACY', '当前随附的远程节点程序只支持单目录，请更新便携包', 503);
+  }
 }
 
-async function startAgent(session, directory, binariesDirectory, signal) {
+async function startAgent(session, roots, binariesDirectory, signal) {
   const { client } = session;
   const platform = await commandOutput(client, 'LC_ALL=C uname -sm');
   const binary = await packagedBinary(binariesDirectory, platform, signal);
@@ -418,7 +578,7 @@ async function startAgent(session, directory, binariesDirectory, signal) {
       if (session.stopping) client.destroy();
       else void stopSession(session);
     });
-    session.port = await agentPort(session.channel, directory, session.token);
+    session.port = await agentPort(session, roots, created);
     await verifyAgent(session, signal);
   } finally {
     if (staged && !managedByHelper && !signal.aborted && !session.ended) {
@@ -436,6 +596,7 @@ export async function createRemoteRegistry({ configPath, binariesDirectory } = {
   const shutdown = new AbortController();
   let queue = Promise.resolve();
   let closing;
+  let suggestions = 0;
 
   function mutate(operation) {
     const next = queue.then(() => {
@@ -447,45 +608,74 @@ export async function createRemoteRegistry({ configPath, binariesDirectory } = {
   }
 
   function known(id) {
-    if (!profiles.has(id)) throw remoteError('REMOTE_NOT_FOUND', '找不到远程文档库', 404);
+    const profile = profiles.get(id);
+    if (!profile) throw remoteError('REMOTE_NOT_FOUND', '找不到远程文档库', 404);
+    return profile;
+  }
+
+  function createConnection(id) {
+    const session = newSession(() => {
+      connections.delete(session);
+      if (sessions.get(id) === session) sessions.delete(id);
+    });
+    connections.add(session);
+    return session;
+  }
+
+  function isOnline(id) {
+    const session = sessions.get(id);
+    return !!session && !session.ended;
+  }
+
+  function hostPin(profile) {
+    return [...profiles.values()].find((row) => hostIdentity(row) === hostIdentity(profile))?.fingerprint;
   }
 
   return {
     list() {
       return [...profiles.values()].map((profile) => ({
-        ...profile, online: !!(sessions.get(profile.id) && !sessions.get(profile.id).ended),
+        ...profile,
+        roots: profile.roots.map((root) => ({ ...root })),
+        directories: profile.roots.map((root) => root.path),
+        directory: profile.roots[0]?.path ?? '',
+        online: isOnline(profile.id),
       }));
+    },
+
+    mounts() {
+      return [...profiles.values()].flatMap((profile) => profile.roots.map((root) => ({
+        id: root.id,
+        name: profile.roots.length === 1 ? profile.name : profile.name + ' · ' + root.path,
+        online: isOnline(profile.id),
+      })));
     },
 
     async deploy(source) {
       const { fingerprint: confirmation, ...profile } = normalizeProfile(source);
-      let password = source.password;
-      if (typeof password !== 'string' || !password.length || Buffer.byteLength(password) > 16_384) {
-        throw invalid('需要有效的 SSH 密码');
-      }
+      const input = source.directories ?? (source.directory === undefined ? undefined : [source.directory]);
+      const directories = input === undefined ? undefined : normalizeDirectories(input);
       const update = source.id !== undefined && source.id !== null;
+      const password = passwordBuffer(source.password);
       try {
         return await mutate(async () => {
-          if (update) known(profile.id);
-          const existing = [...profiles.values()].find((row) => hostIdentity(row) === hostIdentity(profile));
-          const session = newSession(() => {
-            connections.delete(session);
-            if (sessions.get(profile.id) === session) sessions.delete(profile.id);
-          });
-          connections.add(session);
+          const previousProfile = update ? known(profile.id) : undefined;
+          const sameAccount = previousProfile && hostIdentity(previousProfile) === hostIdentity(profile) &&
+            previousProfile.username === profile.username;
+          const previousRoots = sameAccount ? previousProfile.roots : undefined;
+          const paths = directories ?? previousProfile?.roots.map((root) => root.path) ?? [];
+          const roots = buildRoots(paths, previousRoots, update ? undefined : profile.id);
+          const session = createConnection(profile.id);
           const deadline = AbortSignal.timeout(90_000);
           const signal = AbortSignal.any([deadline, shutdown.signal]);
           const abort = () => session.client.destroy();
           signal.addEventListener('abort', abort, { once: true });
           try {
-            const authentication = connectSSH(session, profile, Buffer.from(password), existing?.fingerprint ?? confirmation);
-            password = undefined;
-            const fingerprint = await authentication;
-            await startAgent(session, profile.directory, binariesDirectory, signal);
+            const fingerprint = await connectSSH(session, profile, password, hostPin(profile) ?? confirmation);
+            await startAgent(session, roots, binariesDirectory, signal);
             signal.throwIfAborted();
             if (session.ended) throw remoteError('REMOTE_AGENT_FAILED', '远程节点已退出');
 
-            const next = new Map(profiles).set(profile.id, { ...profile, fingerprint });
+            const next = new Map(profiles).set(profile.id, { ...profile, fingerprint, roots });
             await saveProfiles(file, next);
             profiles = next;
             const previous = sessions.get(profile.id);
@@ -501,7 +691,71 @@ export async function createRemoteRegistry({ configPath, binariesDirectory } = {
           }
         });
       } finally {
-        password = undefined;
+        password.fill(0);
+      }
+    },
+
+    async setDirectories(id, directories) {
+      const paths = normalizeDirectories(directories);
+      return mutate(async () => {
+        const profile = known(id);
+        const roots = buildRoots(paths, profile.roots);
+        if (profile.roots.length === roots.length && roots.every((root, index) => root.id === profile.roots[index].id)) return;
+        const next = new Map(profiles).set(id, { ...profile, roots });
+        const session = isOnline(id) ? sessions.get(id) : undefined;
+        if (session) await updateAgentRoots(session, roots);
+        try {
+          await saveProfiles(file, next);
+        } catch (error) {
+          if (session && !session.ended) {
+            try {
+              await updateAgentRoots(session, profile.roots);
+            } catch {
+              await stopSession(session);
+            }
+          }
+          throw error;
+        }
+        profiles = next;
+      });
+    },
+
+    async suggestDirectories(source) {
+      shutdown.signal.throwIfAborted();
+      if (!source || typeof source !== 'object' || Array.isArray(source)) throw invalid('远程目录请求无效');
+      const directory = source.directory === undefined || source.directory === '' ? '/' : remotePath(source.directory);
+      const selected = source.id == null ? undefined : known(source.id);
+      const account = normalizeConnection({
+        host: source.host ?? selected?.host, port: source.port ?? selected?.port,
+        username: source.username ?? selected?.username,
+      });
+      function sameAccount(profile) {
+        return hostIdentity(profile) === hostIdentity(account) && profile.username === account.username;
+      }
+      if (selected && !sameAccount(selected)) throw invalid('SSH 地址、端口或用户与已保存的节点不一致');
+      const confirmation = normalizeFingerprint(source.fingerprint);
+      const reusable = selected && isOnline(selected.id) ? selected
+        : [...profiles.values()].find((profile) => isOnline(profile.id) && sameAccount(profile));
+      if (suggestions >= 4) throw remoteError('REMOTE_BUSY', '远程目录查询过多，请稍后重试', 503);
+      suggestions++;
+      const deadline = AbortSignal.timeout(reusable ? 4_000 : 8_000);
+      const signal = AbortSignal.any([deadline, shutdown.signal]);
+      let standalone;
+      try {
+        let session = reusable ? sessions.get(reusable.id) : undefined;
+        if (!session) {
+          const password = passwordBuffer(source.password);
+          standalone = session = createConnection();
+          await abortable(connectSSH(session, account, password, hostPin(account) ?? confirmation), signal);
+        }
+        signal.throwIfAborted();
+        return await listSFTPDirectories(session, directory, signal);
+      } catch (error) {
+        if (deadline.aborted) throw remoteError('SSH_SFTP_TIMEOUT', '读取远程目录超时', 504);
+        throw error;
+      } finally {
+        if (standalone) await stopSession(standalone);
+        suggestions--;
       }
     },
 
@@ -528,10 +782,11 @@ export async function createRemoteRegistry({ configPath, binariesDirectory } = {
     },
 
     async request(id, endpoint, options) {
-      known(id);
-      const session = sessions.get(id);
+      const profile = [...profiles.values()].find((row) => row.roots.some((root) => root.id === id));
+      if (!profile) throw remoteError('REMOTE_NOT_FOUND', '找不到远程文档库', 404);
+      const session = sessions.get(profile.id);
       if (!session || session.ended) throw remoteError('REMOTE_OFFLINE', '远程文档库未连接', 503);
-      return requestAgent(session, endpoint, options);
+      return requestAgent(session, endpoint, options, id);
     },
 
     close() {

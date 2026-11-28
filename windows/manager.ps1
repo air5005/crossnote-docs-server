@@ -300,17 +300,28 @@ $directories = New-Card @(0)
 $directories.RowCount = 2
 [void]$directories.RowStyles.Add([Windows.Forms.RowStyle]::new('Absolute', 42))
 [void]$directories.RowStyles.Add([Windows.Forms.RowStyle]::new('Percent', 100))
-$directoryRow = New-Row @(0, 114, 108)
+$directoryRow = New-Row @(92, 0, 86, 80, 100)
 $directoryTitle = New-Label '文档目录'
 $directoryTitle.Font = $sectionFont
-$addFolder = New-Button '添加目录…'
+$directoryInput = [Windows.Forms.TextBox]::new()
+$directoryInput.AutoCompleteSource = 'FileSystemDirectories'
+$directoryInput.AutoCompleteMode = 'Suggest'
+$directoryInput.AccessibleName = '本地目录路径'
+$directoryInput.Anchor = 'Left, Right'
+$configTooltip.SetToolTip($directoryInput, '输入本机目录路径，按 Enter 添加。')
+$addTypedFolder = New-Button '添加路径'
+$addTypedFolder.Anchor = 'Left, Right'
+$addTypedFolder.Enabled = $false
+$addFolder = New-Button '浏览…'
 $removeFolder = New-Button '移除所选'
 $addFolder.Anchor = 'Left, Right'
 $removeFolder.Anchor = 'Left, Right'
 $removeFolder.Margin = [Windows.Forms.Padding]::new(0)
 $directoryRow.Controls.Add($directoryTitle, 0, 0)
-$directoryRow.Controls.Add($addFolder, 1, 0)
-$directoryRow.Controls.Add($removeFolder, 2, 0)
+$directoryRow.Controls.Add($directoryInput, 1, 0)
+$directoryRow.Controls.Add($addTypedFolder, 2, 0)
+$directoryRow.Controls.Add($addFolder, 3, 0)
+$directoryRow.Controls.Add($removeFolder, 4, 0)
 $directories.Controls.Add($directoryRow, 0, 0)
 
 $directoryPane = [Windows.Forms.Panel]::new()
@@ -641,16 +652,38 @@ $poll.Add_Tick({
     }
 })
 
+function Add-LocalDirectory([string]$value) {
+    try {
+        $value = $value.Trim().Trim('"')
+        if ($value -notmatch '^(?:[a-z]:[\\/]|[\\/]{2})' -or -not [IO.Directory]::Exists($value)) {
+            throw '请输入可访问的本地目录绝对路径。'
+        }
+        $folder = [IO.Path]::GetFullPath($value)
+        if ($folder.Length -gt [IO.Path]::GetPathRoot($folder).Length) {
+            $folder = $folder.TrimEnd('\')
+        }
+        if ($folder -notin $directoryList.Items) { [void]$directoryList.Items.Add($folder) }
+        $directoryInput.Clear()
+        Update-DirectoryList
+    } catch {
+        Show-Problem $_.Exception.Message
+    }
+}
+$directoryInput.Add_TextChanged({ $addTypedFolder.Enabled = [bool]$directoryInput.Text.Trim() })
+$directoryInput.Add_KeyDown({
+    param($sender, $key)
+    if ($key.KeyCode -eq 'Enter' -and $addTypedFolder.Enabled) {
+        $key.SuppressKeyPress = $true
+        Add-LocalDirectory $directoryInput.Text
+    }
+})
+$addTypedFolder.Add_Click({ Add-LocalDirectory $directoryInput.Text })
 $addFolder.Add_Click({
     $dialog = [Windows.Forms.FolderBrowserDialog]::new()
     $dialog.Description = '选择要在文档库中打开的目录'
     try {
         if ($dialog.ShowDialog($form) -eq 'OK') {
-            $folder = [IO.Path]::GetFullPath($dialog.SelectedPath)
-            if ($folder -notin $directoryList.Items) {
-                [void]$directoryList.Items.Add($folder)
-                Update-DirectoryList
-            }
+            Add-LocalDirectory $dialog.SelectedPath
         }
     } finally {
         $dialog.Dispose()

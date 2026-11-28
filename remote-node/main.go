@@ -15,7 +15,6 @@ import (
 	"net/url"
 	"os"
 	"path"
-	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -297,13 +296,13 @@ func replyError(w http.ResponseWriter, err error) {
 	http.Error(w, http.StatusText(status), status)
 }
 
-func newHandler(root *os.Root, token string) http.Handler {
+func newHandler(registry *rootRegistry, token string) http.Handler {
 	expected := sha256.Sum256([]byte("Bearer " + token))
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/info", func(w http.ResponseWriter, _ *http.Request) {
-		replyJSON(w, map[string]int{"protocol": 1})
+		replyJSON(w, map[string]any{"protocol": 1, "multiRoot": true})
 	})
-	mux.HandleFunc("GET /v1/tree", func(w http.ResponseWriter, request *http.Request) {
+	mux.HandleFunc("GET /v1/tree", registry.withRoot(func(root *os.Root, w http.ResponseWriter, request *http.Request) {
 		segments, err := pathSegments(request, true)
 		if err != nil {
 			replyError(w, err)
@@ -321,20 +320,20 @@ func newHandler(root *os.Root, token string) http.Handler {
 			return
 		}
 		replyJSON(w, listing{Entries: entries})
-	})
-	mux.HandleFunc("GET /v1/search", func(w http.ResponseWriter, request *http.Request) {
+	}))
+	mux.HandleFunc("GET /v1/search", registry.withRoot(func(root *os.Root, w http.ResponseWriter, request *http.Request) {
 		result, err := search(root, request)
 		if err != nil {
 			replyError(w, err)
 			return
 		}
 		replyJSON(w, result)
-	})
-	mux.HandleFunc("GET /v1/file", func(w http.ResponseWriter, request *http.Request) {
+	}))
+	mux.HandleFunc("GET /v1/file", registry.withRoot(func(root *os.Root, w http.ResponseWriter, request *http.Request) {
 		if err := serveFile(root, w, request); err != nil {
 			replyError(w, err)
 		}
-	})
+	}))
 	return http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -349,7 +348,7 @@ func newHandler(root *os.Root, token string) http.Handler {
 }
 
 func run(stdin io.Reader, stdout io.Writer) error {
-	input := bufio.NewReaderSize(stdin, 64*1024)
+	input := bufio.NewReaderSize(stdin, maxControlLine)
 	line, err := input.ReadSlice('\n')
 	if err != nil {
 		return errors.New("expected one newline-terminated configuration JSON on stdin")
@@ -357,34 +356,46 @@ func run(stdin io.Reader, stdout io.Writer) error {
 	var config struct {
 		Directory string
 		Token     string
+		Roots     *[]rootConfig
 	}
-	if err := json.Unmarshal(line, &config); err != nil || !filepath.IsAbs(config.Directory) || config.Token == "" ||
+	if err := json.Unmarshal(line, &config); err != nil || config.Token == "" ||
 		strings.ContainsAny(config.Token, " \t\r\n") {
-		return errors.New("expected an absolute directory and a nonempty bearer token")
+		return errors.New("expected a nonempty bearer token")
 	}
-	root, err := os.OpenRoot(config.Directory)
+	var configured []rootConfig
+	switch {
+	case config.Roots != nil:
+		configured = *config.Roots
+	case config.Roots == nil && config.Directory != "":
+		configured = []rootConfig{{ID: defaultRootID, Path: config.Directory}}
+	default:
+		return errors.New("expected a document directory or roots array")
+	}
+	roots, err := openRoots(configured)
 	if err != nil {
-		return fmt.Errorf("cannot open document root: %w", err)
+		return err
 	}
-	defer root.Close()
+	registry := &rootRegistry{roots: roots}
+	defer registry.replace(nil)
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		return err
 	}
 	defer listener.Close()
 	server := &http.Server{
-		Handler:           newHandler(root, config.Token),
+		Handler:           newHandler(registry, config.Token),
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       30 * time.Second,
 		MaxHeaderBytes:    16 * 1024,
 	}
-	if err := json.NewEncoder(stdout).Encode(map[string]any{
+	events := json.NewEncoder(stdout)
+	if err := events.Encode(map[string]any{
 		"event": "listening", "port": listener.Addr().(*net.TCPAddr).Port,
 	}); err != nil {
 		return err
 	}
 	go func() {
-		io.Copy(io.Discard, input)
+		readRootUpdates(input, events, registry)
 		server.Close()
 	}()
 	if err := server.Serve(listener); !errors.Is(err, http.ErrServerClosed) {

@@ -45,7 +45,7 @@ async function readText(incoming, limit) {
 }
 
 export function remoteMounts(registry, signal) {
-  return (registry?.list() ?? []).map(({ id, name, online }) => {
+  return (registry?.mounts() ?? []).map(({ id, name, online }) => {
     const key = 'remote:' + id;
     const info = { id: key, key, name, remote: true, online };
     async function open(route, options = {}) {
