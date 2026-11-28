@@ -5,6 +5,7 @@ import { createServer, get as httpGet } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import JSZip from 'jszip';
 import { createDocumentServer, httpOrigin } from '../src/server.mjs';
 
 async function listen(server, host = '127.0.0.1', accessAddress = host) {
@@ -339,4 +340,68 @@ test('mounts multiple directories and keeps duplicate paths, previews, and edits
   assert.equal(edited.status, 200);
   assert.equal(await readFile(path.join(roots[1], 'shared.md'), 'utf8'), '# Scope kept');
   assert.equal(await readFile(path.join(roots[0], 'shared.md'), 'utf8'), 'shared.md:0');
+});
+
+test('discovers and serves XLSX previews with root scoping and a compressed file size limit', async (t) => {
+  const temp = await mkdtemp(path.join(os.tmpdir(), 'crossnote-xlsx-'));
+  t.after(() => rm(temp, { recursive: true, force: true }));
+  const file = 'sales report.XLSX';
+  const spreadsheetType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+  const sheetNamespace = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
+  const relationNamespace = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  const packageRelations = 'http://schemas.openxmlformats.org/package/2006/relationships';
+  const workbooks = await Promise.all([101, 202].map(async (total) => {
+    const zip = new JSZip();
+    zip.file('[Content_Types].xml', `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+      <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+      <Default Extension="xml" ContentType="application/xml"/>
+      <Override PartName="/xl/workbook.xml" ContentType="${spreadsheetType}.main+xml"/>
+      <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+    </Types>`);
+    zip.file('_rels/.rels', `<Relationships xmlns="${packageRelations}">
+      <Relationship Id="rId1" Target="xl/workbook.xml" Type="${relationNamespace}/officeDocument"/>
+    </Relationships>`);
+    zip.file('xl/workbook.xml', `<workbook xmlns="${sheetNamespace}" xmlns:r="${relationNamespace}">
+      <sheets><sheet name="Sales" sheetId="1" r:id="rId1"/></sheets>
+    </workbook>`);
+    zip.file('xl/_rels/workbook.xml.rels', `<Relationships xmlns="${packageRelations}">
+      <Relationship Id="rId1" Target="worksheets/sheet1.xml" Type="${relationNamespace}/worksheet"/>
+    </Relationships>`);
+    zip.file('xl/worksheets/sheet1.xml', `<worksheet xmlns="${sheetNamespace}">
+      <sheetData><row r="1"><c r="A1"><v>${total}</v></c></row></sheetData>
+    </worksheet>`);
+    return zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+  }));
+  const roots = await Promise.all(workbooks.map(async (contents, index) => {
+    const directory = path.join(temp, `root-${index}`);
+    await mkdir(directory);
+    await writeFile(path.join(directory, file), contents);
+    return realpath(directory);
+  }));
+  const oversized = path.join(roots[1], 'oversized.xlsx');
+  await writeFile(oversized, '');
+  await truncate(oversized, 16 * 1024 * 1024 + 1);
+
+  const server = createDocumentServer({ roots, upstream: new URL('http://127.0.0.1:1'), vendors: new Map() });
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  const origin = await listen(server);
+  const get = (route, query = {}, options) => fetch(new URL(`${route}?${new URLSearchParams(query)}`, origin), options);
+
+  const listing = await (await get('/api/tree')).json();
+  assert.ok(listing.entries.some((entry) => entry.path === file && entry.type === 'xlsx'));
+  const rootKey = listing.roots[1].key;
+  const search = await (await get('/api/search', { q: 'sales report', root: rootKey })).json();
+  assert.deepEqual(search.entries.map(({ path, type, root }) => [path, type, root]), [[file, 'xlsx', '1']]);
+
+  for (const [index, root] of ['0', rootKey].entries()) {
+    const response = await get('/api/format', { path: file, root });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('content-type'), spreadsheetType);
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), workbooks[index]);
+  }
+  assert.equal((await get('/api/format', { path: file, root: 'missing' })).status, 404);
+  assert.equal((await get('/api/format', { path: 'oversized.xlsx', root: rootKey })).status, 413);
+  assert.equal((await get('/api/format', { path: file, root: rootKey }, {
+    method: 'POST', headers: { Origin: origin.origin },
+  })).status, 404);
 });

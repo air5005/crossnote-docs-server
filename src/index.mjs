@@ -29,6 +29,7 @@ async function main() {
   const vendors = new Map([
     ['/vendor/jszip.js', require.resolve('jszip/dist/jszip.min.js')],
     ['/vendor/docx-preview.js', path.join(path.dirname(require.resolve('docx-preview')), 'docx-preview.js')],
+    ['/vendor/exceljs.js', require.resolve('exceljs/dist/exceljs.min.js')],
   ]);
   const { child, ready } = launchCrossnote(roots);
   let server;

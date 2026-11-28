@@ -54,7 +54,10 @@ try {
   const vendor = await fetch(address('/vendor/docx-preview.js'), { signal: AbortSignal.timeout(10_000) });
   assert.equal(vendor.status, 200);
   await vendor.body.cancel();
-  console.log('Bundled Node, Crossnote Markdown preview, example tree, and Word runtime asset passed.');
+  const excel = await fetch(address('/vendor/exceljs.js'), { signal: AbortSignal.timeout(10_000) });
+  assert.equal(excel.status, 200);
+  await excel.body.cancel();
+  console.log('Bundled Node, Crossnote Markdown preview, example tree, and Word/Excel runtime assets passed.');
 } finally {
   service.stdin.end();
   try {
