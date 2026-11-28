@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { createServer, request } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
@@ -17,7 +17,7 @@ async function listen(t, server) {
 }
 
 test('publishes canonical host IPs for each remote mount in the tree and status', async (t) => {
-  const directory = await mkdtemp(path.join(os.tmpdir(), 'crossnote-remote-hosts-'));
+  const directory = await realpath(await mkdtemp(path.join(os.tmpdir(), 'crossnote-remote-hosts-')));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const configPath = path.join(directory, 'config.yaml');
   const profile = { username: 'reader', port: 22, fingerprint: 'SHA256:' + 'A'.repeat(43) };
@@ -42,7 +42,7 @@ test('publishes canonical host IPs for each remote mount in the tree and status'
 });
 
 test('mounts read-only remote files alongside local files and tolerates disconnection', async (t) => {
-  const directory = await mkdtemp(path.join(os.tmpdir(), 'crossnote-remote-gateway-'));
+  const directory = await realpath(await mkdtemp(path.join(os.tmpdir(), 'crossnote-remote-gateway-')));
   t.after(() => rm(directory, { recursive: true, force: true }));
   await writeFile(path.join(directory, 'guide.md'), '# local');
   const markdown = [
