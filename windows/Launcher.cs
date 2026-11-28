@@ -30,8 +30,12 @@ internal static class Launcher
             };
 
             startInfo.EnvironmentVariables["CROSSNOTE_MANAGER_SCRIPT"] = manager;
+            bool startService = args.Length > 0 && args[0] == "--start";
+            int configArgument = startService ? 1 : 0;
             startInfo.EnvironmentVariables["CROSSNOTE_MANAGER_CONFIG"] =
-                args.Length > 0 && !string.IsNullOrWhiteSpace(args[0]) ? Path.GetFullPath(args[0]) : "";
+                args.Length > configArgument && !string.IsNullOrWhiteSpace(args[configArgument])
+                    ? Path.GetFullPath(args[configArgument]) : "";
+            startInfo.EnvironmentVariables["CROSSNOTE_MANAGER_START"] = startService ? "1" : "";
 
             using (Process process = Process.Start(startInfo))
             {

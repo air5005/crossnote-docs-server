@@ -321,6 +321,7 @@ function refreshTree() {
   treeRequest?.abort();
   treeRequest = new AbortController();
   entriesByPath.clear();
+  tree.style.removeProperty('--tree-reveal-space');
   const rootList = document.createElement('ul');
   rootList.className = 'file-list';
   tree.replaceChildren(rootList);
@@ -338,7 +339,10 @@ function findTreeItem(container, entry) {
 
 async function revealCurrentFile() {
   const revision = ++revealRevision;
-  if (!current) return;
+  if (!current) {
+    tree.style.removeProperty('--tree-reveal-space');
+    return;
+  }
   const { entry } = current;
   const { signal } = treeRequest;
   let container = tree.children[0];
@@ -364,11 +368,19 @@ async function revealCurrentFile() {
   const row = findTreeItem(container, file)?.children[0];
   if (!row) return;
   row.setAttribute('aria-current', 'true');
-  if (!tree.clientHeight) return;
-  const { top, bottom } = row.getBoundingClientRect();
+  tree.style.removeProperty('--tree-reveal-space');
+  const height = tree.clientHeight;
+  const maxScroll = tree.scrollHeight - height;
+  if (!height || !maxScroll) return;
+
+  const rowBounds = row.getBoundingClientRect();
   const treeTop = tree.getBoundingClientRect().top + tree.clientTop;
-  if (top < treeTop) tree.scrollTop += top - treeTop;
-  else if (bottom > treeTop + tree.clientHeight) tree.scrollTop += bottom - treeTop - tree.clientHeight;
+  const targetScroll = tree.scrollTop + rowBounds.top - treeTop + (rowBounds.height - height) / 2;
+  // Allow the last files in a long tree to reach the middle as well.
+  if (targetScroll > maxScroll) {
+    tree.style.setProperty('--tree-reveal-space', `${Math.ceil(targetScroll - maxScroll)}px`);
+  }
+  tree.scrollTop = targetScroll;
 }
 
 function setViewStatus(view, message, kind = '') {
