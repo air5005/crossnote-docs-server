@@ -65,53 +65,101 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
-  release-1-0-3:
+  lite-1-0-4:
     if: >-
       github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-      github.event.before == '2aec4cc73be6070f16012f64ec94728a5400aa21' &&
-      github.event.head_commit.message == 'Release v1.0.3'
+      github.event.before == '0eb9fa56dbddbf39b058685b213b452eb70dc534' &&
+      github.event.head_commit.message == 'Release v1.0.4'
     needs: portable
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@v4
+        with:
+          name: crossnote-docs-server-windows-x64
+          path: release-assets
+      - name: Build and test the Lite package
+        shell: bash
+        run: |
+          set -euo pipefail
+          lite=crossnote-docs-server-v1.0.4-lite
+          windows=release-assets/crossnote-docs-server-windows-x64.zip
+          stage=$(mktemp -d)
+          git archive --prefix="$lite/" "$GITHUB_SHA" -- \
+            README.md config.example.yaml crossnote.sh examples package.json public scripts src test windows |
+            tar -xf - -C "$stage"
+          unzip -p "$windows" crossnote-docs-server-windows-x64/CrossnoteDocs.exe > "$stage/$lite/CrossnoteDocs.exe"
+          test -s "$stage/$lite/CrossnoteDocs.exe"
+          test -x "$stage/$lite/crossnote.sh"
+          archive="$PWD/release-assets/$lite.zip"
+          (cd "$stage" && zip -qr "$archive" "$lite")
+          extracted=$(mktemp -d)
+          unzip -q "$archive" -d "$extracted"
+          cd "$extracted/$lite"
+          npm install --omit=dev --no-audit --no-fund
+          npm test
+          node scripts/smoke-linux-service.mjs .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: crossnote-docs-server-lite
+          path: release-assets/crossnote-docs-server-v1.0.4-lite.zip
+          if-no-files-found: error
+          compression-level: 0
+
+  release-1-0-4:
+    needs: [portable, lite-1-0-4]
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
-    concurrency: release-v1.0.3
+    concurrency: release-v1.0.4
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@v4
         with:
-          pattern: crossnote-docs-server-*-x64
+          pattern: crossnote-docs-server-*
           merge-multiple: true
           path: release-assets
-      - name: Publish v1.0.3 with both portable packages
+      - name: Publish v1.0.4 with Windows, Linux and Lite packages
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
-          tag=v1.0.3
+          tag=v1.0.4
           version=${tag#v}
           windows=release-assets/crossnote-docs-server-windows-x64.zip
           linux=release-assets/crossnote-docs-server-linux-x64.tar.gz
+          lite_name=crossnote-docs-server-$tag-lite
+          lite=release-assets/$lite_name.zip
           unzip -p "$windows" crossnote-docs-server-windows-x64/package.json |
             jq -e --arg version "$version" '.version == $version' >/dev/null
           tar -xOzf "$linux" crossnote-docs-server-linux-x64/package.json |
+            jq -e --arg version "$version" '.version == $version' >/dev/null
+          unzip -p "$lite" "$lite_name/package.json" |
             jq -e --arg version "$version" '.version == $version' >/dev/null
           if ! gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
               -f "ref=refs/tags/$tag" -f "sha=$GITHUB_SHA" >/dev/null; then
             test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq .object.sha)" = "$GITHUB_SHA"
           fi
-          gh release create "$tag" "$windows" "$linux" \
+          gh release create "$tag" "$windows" "$linux" "$lite" \
             --repo "$GITHUB_REPOSITORY" --verify-tag --title "Crossnote Docs Server $tag" \
             --notes-file - <<'NOTES'
-          本版修复大目录监听中的重复扫描，并新增 JSONL 文件预览。
+          本版更新了 Windows 管理窗口，并改善了网页文件树定位。
 
-          - Linux 每个文档目录的轮询会等待上一轮扫描结束。批量文件变更时，仅对已有预览的 Markdown 进行自动渲染。日志会记录文档服务和 Crossnote 渲染进程的 PID。
-          - Linux 默认等待 Crossnote 初始化 120 秒。目录较大或磁盘较慢时，可通过 `CROSSNOTE_STARTUP_TIMEOUT_SECONDS` 调整等待时间。
-          - `.jsonl` 可在目录和搜索中打开，每页显示 100 行，可切换原文、格式化和自动换行。无效行单独标记。单文件预览上限为 16 MiB。
+          - Windows 管理窗口重新组织了服务设置、文档目录和日志。启动器、窗口和托盘统一使用新图标。
+          - `CrossnoteDocs.exe --start` 可用已保存的 YAML 启动服务，也可在 `--start` 后指定配置文件路径。
+          - 打开文档或切换标签时，网页会展开目录并高亮当前文件。在长目录中，列表末尾的文件也能滚到侧栏中间。
 
           ### 下载与升级
 
-          - Windows x64 解压 ZIP 后双击 `CrossnoteDocs.exe`。
+          - Windows x64 便携版解压 ZIP 后，双击 `CrossnoteDocs.exe` 并点击「启动服务」。
           - Linux x64 升级时，先在旧目录执行 `./crossnote.sh stop`，将 `config.yaml` 复制到新目录。进入新目录后执行 `./crossnote.sh start --config ./config.yaml`。
           - 两个便携包均已内置 Node.js 和运行依赖，解压后即可启动。
+          - Lite 包包含源码和 Windows 启动器，需要先安装 Node.js 22 或更高版本，再在解压目录运行 `npm install --omit=dev`。Windows PowerShell 可用 `npm.cmd install --omit=dev`。
           NOTES
