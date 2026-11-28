@@ -10,6 +10,7 @@
     "postinstall": "node scripts/patch-crossnote.mjs",
     "start": "node src/index.mjs",
     "test": "node --test",
+    "build:remote-node": "node scripts/build-remote-node.mjs",
     "package:portable": "node scripts/package-portable.mjs"
   },
   "dependencies": {
@@ -17,6 +18,8 @@
     "docx-preview": "0.3.7",
     "exceljs": "4.4.0",
     "jszip": "3.10.1",
+    "markdown-it": "15.0.3",
+    "ssh2": "1.17.0",
     "yaml": "2.9.1"
   }
 }

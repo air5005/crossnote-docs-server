@@ -1,12 +1,50 @@
 import { once } from 'node:events';
+import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
+import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { resolveSettings } from './config.mjs';
 import { launchCrossnote } from './crossnote.mjs';
 import { createDocumentServer, httpOrigin } from './server.mjs';
 
 const require = createRequire(import.meta.url);
+
+async function handleManagerLine(line, remoteRegistry) {
+  // This control channel is the private, redirected stdin of the Windows child.
+  // Keep its input out of HTTP, arguments, and diagnostic logs.
+  if (line.length > 65_536) return;
+  let command;
+  try {
+    command = JSON.parse(line);
+  } catch {
+    return;
+  }
+  const { requestId, action, source, id } = command ?? {};
+  if (typeof requestId !== 'string' || !/^[a-zA-Z0-9-]{1,80}$/.test(requestId)) return;
+  const reply = { event: 'remote-result', requestId };
+  try {
+    if (!remoteRegistry) throw new Error('远端节点配置无法加载，请查看运行日志');
+    if (action === 'deploy') await remoteRegistry.deploy(source);
+    else if (action === 'remove') await remoteRegistry.remove(id);
+    else if (action === 'disconnect') await remoteRegistry.disconnect(id);
+    else if (action !== 'list') throw new Error('未知的远端节点操作');
+    reply.ok = true;
+    reply.result = remoteRegistry.list();
+  } catch (error) {
+    reply.ok = false;
+    reply.error = error.message;
+    reply.code = error.code;
+    reply.fingerprint = error.fingerprint;
+  }
+  console.log(JSON.stringify(reply));
+}
+
+function binariesDirectory() {
+  const portable = fileURLToPath(new URL('../runtime/remote-node/', import.meta.url));
+  return existsSync(portable) ? portable : fileURLToPath(new URL('../dist/remote-node/', import.meta.url));
+}
 
 async function main() {
   const { positionals, values } = parseArgs({
@@ -24,37 +62,59 @@ async function main() {
     if (!values.help) process.exitCode = 1;
     return;
   }
-  const { host, port, directories: roots } = await resolveSettings(values, positionals);
+  const managed = process.env.CROSSNOTE_MANAGER_STDIN === '1';
+  const { host, port, directories: roots } = await resolveSettings(values, positionals, { allowEmpty: managed });
   if (values['check-config']) return;
   const vendors = new Map([
     ['/vendor/jszip.js', require.resolve('jszip/dist/jszip.min.js')],
     ['/vendor/docx-preview.js', path.join(path.dirname(require.resolve('docx-preview')), 'docx-preview.js')],
     ['/vendor/exceljs.js', require.resolve('exceljs/dist/exceljs.min.js')],
   ]);
-  const { child, ready } = launchCrossnote(roots);
+  let child;
   let server;
+  let remoteRegistry;
+  let control;
   let stopping = false;
   function stop() {
     if (stopping) return;
     stopping = true;
-    child.kill();
+    child?.kill();
+    control?.close();
+    remoteRegistry?.close();
     server?.close();
     server?.closeAllConnections();
     if (managed) process.stdin.pause();
   }
-  const managed = process.env.CROSSNOTE_MANAGER_STDIN === '1';
-  if (managed) {
-    process.stdin.once('end', stop);
-    process.stdin.resume();
-  }
+  if (managed) process.stdin.once('end', stop);
   process.once('SIGINT', stop);
   process.once('SIGTERM', stop);
 
   try {
-    const upstream = await ready;
+    if (managed) {
+      const { createRemoteRegistry } = await import('./remote-ssh.mjs');
+      try {
+        remoteRegistry = await createRemoteRegistry({
+          configPath: values.config && path.resolve(values.config),
+          binariesDirectory: binariesDirectory(),
+        });
+      } catch {
+        console.error('远端节点配置无法加载。请检查 YAML 同目录的 .remote.json 文件及其权限。');
+      }
+      if (!stopping) {
+        control = createInterface({ input: process.stdin, crlfDelay: Infinity });
+        control.on('line', (line) => { if (!stopping) void handleManagerLine(line, remoteRegistry); });
+      }
+    }
+    if (stopping) {
+      remoteRegistry?.close();
+      return;
+    }
+    const renderer = roots.length ? launchCrossnote(roots) : undefined;
+    child = renderer?.child;
+    const upstream = await renderer?.ready;
     if (stopping) return;
-    server = createDocumentServer({ roots, upstream, vendors });
-    child.once('exit', (code, signal) => {
+    server = createDocumentServer({ roots, upstream, vendors, remoteRegistry, allowEmpty: managed });
+    child?.once('exit', (code, signal) => {
       if (!stopping) {
         console.error(`Crossnote 渲染进程 PID ${child.pid} 意外退出（${signal ?? `退出码 ${code}`}）`);
         process.exitCode = 1;

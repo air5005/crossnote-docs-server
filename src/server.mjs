@@ -6,6 +6,7 @@ import { buffer } from 'node:stream/consumers';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import { createSearchIndex, docxType, HttpError, listDirectory, pdfType, resolveDocument, searchLimit, sendFile } from './files.mjs';
+import { remoteMounts, serveRemoteDocument } from './remote-documents.mjs';
 
 const publicFiles = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
@@ -22,6 +23,11 @@ const publicFiles = new Map([
   ['/formats.html', ['formats.html', 'text/html; charset=utf-8']],
   ['/formats.mjs', ['formats.mjs', 'text/javascript; charset=utf-8']],
   ['/formats.css', ['formats.css', 'text/css; charset=utf-8']],
+  ['/remote-markdown.css', ['remote-markdown.css', 'text/css; charset=utf-8']],
+]);
+
+const remoteDocumentRoutes = new Set([
+  '/view/markdown', '/view/pdf', '/api/document', '/api/format', '/api/markdown', '/api/remote-image',
 ]);
 
 const previewFormats = new Map([
@@ -153,7 +159,7 @@ function mountEntry(entry, { id, key, name }) {
   return { ...entry, root: id, rootKey: key, rootName: name };
 }
 
-async function searchMounts(mounts, query) {
+async function searchMounts(mounts, query, scoped) {
   const results = await Promise.allSettled(mounts.map(async ({ info, search }) => {
     const result = await search.search(query);
     return { ...result, entries: result.entries.map((entry) => mountEntry(entry, info)) };
@@ -167,17 +173,19 @@ async function searchMounts(mounts, query) {
     hasMore ||= result.value.hasMore || entries.length + result.value.entries.length > searchLimit;
     entries.push(...result.value.entries.slice(0, searchLimit - entries.length));
   }
-  if (!available) throw results[0].reason;
+  if (!available && results.length && (scoped || mounts.every(({ info }) => !info.remote))) {
+    throw results[0].reason;
+  }
   return { entries, hasMore };
 }
 
-export function createDocumentServer({ root, roots = [root], upstream, vendors }) {
-  if (!Array.isArray(roots) || !roots.length || roots.some((directory) => typeof directory !== 'string' || !path.isAbsolute(directory))) {
+export function createDocumentServer({ root, roots = [root], upstream, vendors, remoteRegistry, allowEmpty = !!remoteRegistry }) {
+  if (!Array.isArray(roots) || (!roots.length && !allowEmpty) ||
+      roots.some((directory) => typeof directory !== 'string' || !path.isAbsolute(directory))) {
     throw new Error('至少需要一个绝对文档目录');
   }
   const mounts = createMounts(roots);
   const byId = new Map(mounts.flatMap((mount) => [[mount.info.id, mount], [mount.info.key, mount]]));
-  const allRoots = mounts.map((mount) => mount.info);
   const server = createServer(async (request, response) => {
     response.setHeader('X-Content-Type-Options', 'nosniff');
     response.setHeader('Referrer-Policy', 'same-origin');
@@ -192,28 +200,43 @@ export function createDocumentServer({ root, roots = [root], upstream, vendors }
       const { pathname } = url;
       const relativePath = url.searchParams.get('path');
       const rootId = url.searchParams.get('root');
-      const mount = rootId === null ? mounts[0] : byId.get(rootId);
-      if (!mount) throw new HttpError(404, '文档目录不存在');
-      const directory = mount.directory;
       const get = request.method === 'GET';
       const read = get || request.method === 'HEAD';
+      const controller = new AbortController();
+      response.once('close', () => controller.abort());
+      const remote = remoteMounts(remoteRegistry, controller.signal);
+      const allMounts = [...mounts, ...remote];
+      const mount = rootId === null ? mounts[0] : byId.get(rootId) ?? remote.find(({ info }) => info.id === rootId);
+      if (rootId !== null && !mount) throw new HttpError(404, '文档目录不存在');
+      const directory = mount?.directory;
+
+      if (get && pathname === '/api/remote-status') {
+        response.setHeader('Cache-Control', 'no-store');
+        respondJSON(response, 200, { roots: remote.map(({ info }) => info) });
+        return;
+      }
 
       if (get && pathname === '/api/tree') {
-        const tree = await listDirectory(directory, relativePath ?? '').catch((error) => {
+        const folder = relativePath ?? '';
+        let tree = { entries: [] };
+        if (mount?.info.remote) tree = await mount.tree(folder);
+        else if (directory) tree = await listDirectory(directory, folder).catch((error) => {
           // The root picker still needs to load if the first mounted drive goes offline.
           const unavailable = [403, 404].includes(error.status) ||
             ['EACCES', 'EPERM', 'ENOENT', 'ENOTDIR'].includes(error.code);
-          if (rootId === null && !relativePath && mounts.length > 1 && unavailable) {
+          if (rootId === null && !folder && allMounts.length > 1 && unavailable) {
             return { entries: [] };
           }
           throw error;
         });
         const entries = tree.entries.map((entry) => mountEntry(entry, mount.info));
-        respondJSON(response, 200, rootId === null ? { entries, roots: allRoots } : { entries });
+        response.setHeader('Cache-Control', 'no-store');
+        respondJSON(response, 200, rootId === null ? { entries, roots: allMounts.map(({ info }) => info) } : { entries });
         return;
       }
       if (get && pathname === '/api/search') {
-        const results = await searchMounts(rootId === null ? mounts : [mount], url.searchParams.get('q') ?? '');
+        const requested = rootId === null ? allMounts.filter(({ info }) => info.online !== false) : [mount];
+        const results = await searchMounts(requested, url.searchParams.get('q') ?? '', rootId !== null);
         if (!response.destroyed) {
           response.setHeader('Cache-Control', 'no-store');
           respondJSON(response, 200, results);
@@ -221,12 +244,17 @@ export function createDocumentServer({ root, roots = [root], upstream, vendors }
         return;
       }
       if (request.method === 'POST' && pathname === '/api/search/refresh') {
-        const requested = rootId === null ? mounts : [mount];
+        const requested = rootId === null ? allMounts : [mount];
         await Promise.all(requested.map(({ search }) => search.refresh()));
         if (!response.destroyed) response.writeHead(204).end();
         return;
       }
+      if (mount?.info.remote && remoteDocumentRoutes.has(pathname)) {
+        await serveRemoteDocument(request, response, mount, pathname, relativePath, previewFormats);
+        return;
+      }
       if (get && pathname === '/view/markdown') {
+        if (!directory) throw new HttpError(404, '文档目录不存在');
         const file = await getFile(directory, relativePath, 'markdown');
         await proxy(request, response, upstream, `/preview?${new URLSearchParams({ file: file.absolutePath })}`, {
           transformHTML: enablePreviewEditor,
@@ -234,6 +262,7 @@ export function createDocumentServer({ root, roots = [root], upstream, vendors }
         return;
       }
       if (request.method === 'POST' && pathname === '/api/markdown') {
+        if (!directory) throw new HttpError(404, '文档目录不存在');
         const file = await getFile(directory, relativePath, 'markdown');
         const input = await readJSON(request);
         let args;
@@ -247,10 +276,15 @@ export function createDocumentServer({ root, roots = [root], upstream, vendors }
         return;
       }
       if (get && (pathname === '/api/events' || pathname.startsWith('/assets/'))) {
+        if (!upstream) {
+          response.writeHead(pathname === '/api/events' ? 204 : 404).end();
+          return;
+        }
         await proxy(request, response, upstream, pathname);
         return;
       }
       if (get && pathname.startsWith('/files/')) {
+        if (!directory) throw new HttpError(404, '文档目录不存在');
         const attachment = decodeAttachmentPath(pathname);
         await getFile(directory, attachment);
         const encoded = attachment.split('/').map(encodeURIComponent).join('/');
@@ -259,12 +293,14 @@ export function createDocumentServer({ root, roots = [root], upstream, vendors }
         return;
       }
       if (read && (pathname === '/view/pdf' || pathname === '/api/document')) {
+        if (!directory) throw new HttpError(404, '文档目录不存在');
         const pdf = pathname === '/view/pdf';
         const file = await getFile(directory, relativePath, pdf ? 'pdf' : 'docx');
         await sendFile(request, response, file, pdf ? pdfType : docxType, { 'Content-Disposition': 'inline' });
         return;
       }
       if (read && pathname === '/api/format') {
+        if (!directory) throw new HttpError(404, '文档目录不存在');
         const file = await getFile(directory, relativePath);
         const format = previewFormats.get(file.type);
         if (!format) throw new HttpError(404, '文件不存在');

@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { buildRemoteNodes } from './build-remote-node.mjs';
 
 const project = await realpath(fileURLToPath(new URL('..', import.meta.url)));
 const usage = '用法：node scripts/package-portable.mjs [--out 目录] [--node-license 文件]';
@@ -94,7 +95,7 @@ async function build() {
   const manifest = JSON.parse(await readFile(manifestFile, 'utf8'));
   const dependencies = path.join(project, 'node_modules');
   const requireFromProject = createRequire(manifestFile);
-  for (const specifier of ['crossnote/cli', 'docx-preview', 'exceljs/dist/exceljs.min.js', 'jszip/dist/jszip.min.js', 'yaml']) {
+  for (const specifier of ['crossnote/cli', 'docx-preview', 'exceljs/dist/exceljs.min.js', 'jszip/dist/jszip.min.js', 'markdown-it', 'ssh2', 'yaml']) {
     let resolved;
     try {
       resolved = await realpath(requireFromProject.resolve(specifier));
@@ -143,6 +144,7 @@ async function build() {
     }
     if (windows) {
       buildWindowsLauncher(staging);
+      await buildRemoteNodes(path.join(runtime, 'remote-node'));
     } else {
       const launcher = path.join(staging, 'start.sh');
       await copyFile(path.join(project, 'scripts', 'start-portable.sh'), launcher);

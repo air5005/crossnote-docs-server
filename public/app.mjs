@@ -41,7 +41,7 @@ function documentKey({ root, rootKey, path }) {
 
 function documentDirectory(entry) {
   const folder = entry.path.slice(0, Math.max(0, entry.path.lastIndexOf('/')));
-  return [roots.length > 1 ? entry.rootName : '', folder].filter(Boolean).join(' / ') || '根目录';
+  return [roots.length > 1 || entry.remote ? entry.rootName : '', folder].filter(Boolean).join(' / ') || '根目录';
 }
 
 function recentEntry(value) {
@@ -60,7 +60,7 @@ function resolveEntryRoot(entry) {
   const match = entry.rootKey
     ? roots.find((root) => root.key === entry.rootKey)
     : roots.find((root) => root.id === (entry.root ?? '0'));
-  if (match) return { ...entry, root: match.id, rootName: match.name, rootKey: match.key };
+  if (match) return { ...entry, root: match.id, rootName: match.name, rootKey: match.key, remote: match.remote };
   if (rootMetadataLoaded && !entry.rootKey && !roots.length) return entry;
   return undefined;
 }
@@ -247,6 +247,14 @@ function treeRow(entry) {
   name.className = 'file-name';
   name.textContent = entry.name;
   button.append(icon, name);
+  if (entry.sourceRoot && entry.remote) {
+    const state = document.createElement('span');
+    state.className = 'tree-remote-state';
+    state.dataset.offline = String(!entry.online);
+    state.textContent = entry.online ? '远端' : '离线';
+    button.append(state);
+    button.title = entry.online ? entry.name : entry.name + '（离线）';
+  }
   item.append(button);
 
   if (entry.type === 'directory') {
@@ -280,6 +288,10 @@ function loadTree(directory, container, signal) {
   return pending;
 }
 
+function showRootFolders() {
+  return roots.length > 1 || roots[0]?.remote === true;
+}
+
 async function readTree(directory, container, signal) {
   const isRoot = !directory;
   container.setAttribute('aria-busy', 'true');
@@ -293,8 +305,10 @@ async function readTree(directory, container, signal) {
       rootMetadataLoaded = true;
       showRecentDocuments();
     }
-    const supportedEntries = isRoot && roots.length > 1
-      ? roots.map(({ id, key, name }) => ({ type: 'directory', path: '', root: id, rootKey: key, name, sourceRoot: true }))
+    const supportedEntries = isRoot && showRootFolders()
+      ? roots.map(({ id, key, name, remote, online }) => ({
+        type: 'directory', path: '', root: id, rootKey: key, name, remote, online, sourceRoot: true,
+      }))
       : entries.filter((entry) => Object.hasOwn(icons, entry.type));
     container.replaceChildren(...supportedEntries.map(treeRow));
     container.dataset.loaded = 'true';
@@ -310,7 +324,7 @@ async function readTree(directory, container, signal) {
       treeMessage.hidden = false;
       treeMessage.textContent = `无法读取目录。${error.message}`;
     } else {
-      directoryMessage(container, '无法读取。关闭后展开可重试。');
+      directoryMessage(container, '无法读取。' + error.message);
     }
   } finally {
     if (!signal.aborted) container.setAttribute('aria-busy', 'false');
@@ -354,7 +368,7 @@ async function revealCurrentFile() {
 
   const parts = file.path.split('/');
   const paths = parts.slice(0, -1).map((_, index) => parts.slice(0, index + 1).join('/'));
-  if (roots.length > 1) paths.unshift('');
+  if (showRootFolders()) paths.unshift('');
   for (const path of paths) {
     const directory = { path, root: file.root, rootKey: file.rootKey };
     const item = findTreeItem(container, directory);
@@ -421,7 +435,7 @@ function selectView(view, focus = false) {
   documentLocation.textContent = location;
   documentLocation.title = location;
   documentFormat.textContent = formats[entry.type];
-  documentHint.hidden = entry.type !== 'markdown';
+  documentHint.hidden = entry.type !== 'markdown' || entry.remote;
   setStatus(view.status.message, view.status.kind);
   if (focus) view.label.focus({ preventScroll: true });
   view.label.scrollIntoView({ block: 'nearest', inline: 'nearest' });
@@ -466,7 +480,7 @@ function createTab(entry, id) {
   name.className = 'file-name';
   name.textContent = entry.name;
   label.append(icon, name);
-  if (roots.length > 1 && entry.rootName) {
+  if ((roots.length > 1 || entry.remote) && entry.rootName) {
     const source = document.createElement('span');
     source.className = 'document-tab-source';
     source.textContent = entry.rootName;
@@ -483,7 +497,23 @@ function createTab(entry, id) {
   return { tab, label, close };
 }
 
-export function openDocument(entry) {
+function connectRemoteMarkdown(view) {
+  const document = view.frame.contentDocument;
+  if (!document) return;
+  document.addEventListener('click', (event) => {
+    if (event.defaultPrevented || event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const link = event.target.closest?.('a[data-document-path]');
+    if (!link) return;
+    const { documentPath: path, documentType: type } = link.dataset;
+    if (!Object.hasOwn(formats, type)) return;
+    event.preventDefault();
+    const { root, rootKey, rootName } = view.entry;
+    const entry = { name: path.split('/').at(-1), path, type, root, rootKey, rootName, remote: true };
+    openDocument(entriesByPath.get(documentKey(entry)) ?? entry, link.hash);
+  });
+}
+
+export function openDocument(entry, fragment = '') {
   if (!Object.hasOwn(formats, entry.type)) return;
   const key = documentKey(entry);
   const existing = openViews.get(key);
@@ -491,6 +521,9 @@ export function openDocument(entry) {
   showFolders(false);
   if (existing) {
     selectView(existing, true);
+    if (fragment) {
+      try { existing.frame.contentWindow.location.hash = fragment; } catch {}
+    }
     return;
   }
   const id = ++nextTabId;
@@ -516,9 +549,10 @@ export function openDocument(entry) {
   } else {
     const preview = entry.type === 'xlsx' ? '/xlsx.html' :
       ['json', 'jsonl', 'xmind'].includes(entry.type) ? '/formats.html' : `/view/${entry.type}`;
-    frame.src = urlFor(preview, entry, preview === '/formats.html' ? { type: entry.type } : undefined);
+    frame.src = urlFor(preview, entry, preview === '/formats.html' ? { type: entry.type } : undefined) + fragment;
     frame.addEventListener('load', () => {
       if (entry.type !== 'markdown' || !view.markdownReady) setViewStatus(view, '');
+      if (entry.remote && entry.type === 'markdown') connectRemoteMarkdown(view);
     });
   }
 
@@ -700,7 +734,7 @@ window.addEventListener('message', (event) => {
     else if (args?.[0] === 'close-tab') closeView(view);
     return;
   }
-  if (view.entry.type !== 'markdown') return;
+  if (view.entry.type !== 'markdown' || view.entry.remote) return;
   if (command === 'webviewFinishLoading') {
     if (!view.absolutePath && typeof args?.[0]?.uri === 'string') view.absolutePath = args[0].uri;
     view.markdownReady = true;
@@ -738,7 +772,7 @@ events.onopen = () => {
 events.onerror = () => {
   eventsConnected = false;
   for (const view of openViews.values()) {
-    if (view.entry.type === 'markdown') setViewStatus(view, '正在重新连接 Markdown 预览…');
+    if (view.entry.type === 'markdown' && !view.entry.remote) setViewStatus(view, '正在重新连接 Markdown 预览…');
   }
 };
 events.onmessage = (event) => {
@@ -786,3 +820,24 @@ tree.addEventListener('keydown', (event) => {
 setupSidebarSplitter();
 showRecentDocuments();
 refreshTree();
+
+let remoteStatusPending = false;
+async function syncRemoteRoots() {
+  if (document.hidden || remoteStatusPending) return;
+  const request = treeRequest;
+  remoteStatusPending = true;
+  try {
+    const response = await checkResponse(await fetch('/api/remote-status', { signal: request.signal }));
+    const { roots: remote } = await response.json();
+    if (request.signal.aborted) return;
+    const known = roots.filter((root) => root.remote);
+    if (JSON.stringify(remote) !== JSON.stringify(known)) refreshTree();
+  } catch {
+    // The existing tree remains available during a transient service restart.
+  } finally {
+    remoteStatusPending = false;
+  }
+}
+
+setInterval(syncRemoteRoots, 5_000);
+document.addEventListener('visibilitychange', syncRemoteRoots);

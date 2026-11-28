@@ -14,6 +14,7 @@ on:
       - crossnote.sh
       - examples/**
       - public/**
+      - remote-node/**
       - scripts/**
       - src/**
       - test/**
@@ -89,6 +90,13 @@ jobs:
           architecture: ${{ matrix.architecture }}
       - run: npm install --omit=dev --no-audit --no-fund
       - run: npm test
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: remote-node/go.mod
+          cache: false
+      - name: Test the read-only remote node
+        working-directory: remote-node
+        run: go test ./...
       - run: npm run package:portable -- --out dist/${{ env.PACKAGE_NAME }}
       - name: Test portable package
         if: runner.os != 'macOS'
@@ -191,10 +199,18 @@ jobs:
           windows=release-assets/crossnote-docs-server-windows-x64.zip
           stage=$(mktemp -d)
           git archive --prefix="$lite/" "$GITHUB_SHA" -- \
-            README.md config.example.yaml crossnote.sh examples package.json public scripts src test windows |
+            README.md config.example.yaml crossnote.sh examples package.json public remote-node scripts src test windows |
             tar -xf - -C "$stage"
           unzip -p "$windows" crossnote-docs-server-windows-x64/CrossnoteDocs.exe > "$stage/$lite/CrossnoteDocs.exe"
           test -s "$stage/$lite/CrossnoteDocs.exe"
+          for platform in linux-x64 linux-arm64 macos-x64 macos-arm64; do
+            relative="runtime/remote-node/$platform/crossnote-node"
+            output="$stage/$lite/$relative"
+            mkdir -p "$(dirname "$output")"
+            unzip -p "$windows" "crossnote-docs-server-windows-x64/$relative" > "$output"
+            test -s "$output"
+            chmod 755 "$output"
+          done
           test -x "$stage/$lite/crossnote.sh"
           archive="$PWD/release-assets/$lite.zip"
           (cd "$stage" && zip -qr "$archive" "$lite")

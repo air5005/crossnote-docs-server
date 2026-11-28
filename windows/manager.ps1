@@ -16,6 +16,7 @@ $script:serviceUrl = $null
 $script:configReady = $false
 $script:logReaders = @{}
 $script:logTasks = @{}
+. ([scriptblock]::Create([IO.File]::ReadAllText((Join-Path $project 'windows\remote-manager.ps1'))))
 
 $colors = @{
     Background = '#EDF4F0'
@@ -325,7 +326,7 @@ $directoryList.IntegralHeight = $false
 $directoryList.HorizontalScrollbar = $true
 $directoryList.SelectionMode = 'MultiExtended'
 $directoryList.AccessibleName = '已添加的文档目录'
-$directoryEmpty = New-Label '点击「添加目录…」，选择要在文档库中查看的文件夹。'
+$directoryEmpty = New-Label '可添加本机文档目录，或启动服务后连接远程节点。'
 $directoryEmpty.TextAlign = 'MiddleCenter'
 $directoryEmpty.ForeColor = $colors.Muted
 $directoryPane.Controls.Add($directoryList)
@@ -340,7 +341,9 @@ $startService = New-Button '启动服务' 'Primary'
 $stopService = New-Button '停止服务' 'Danger'
 $applyConfig = New-Button '保存并应用'
 $openBrowser = New-Button '打开文档库'
-$serviceActions.Controls.AddRange(@($startService, $stopService, $applyConfig, $openBrowser))
+$remoteNodes = New-Button '远程节点…'
+$remoteNodes.Add_Click({ Show-RemoteManager })
+$serviceActions.Controls.AddRange(@($startService, $stopService, $applyConfig, $openBrowser, $remoteNodes))
 $body.Controls.Add($serviceActions, 0, 2)
 
 $logs = New-Card @(0)
@@ -457,9 +460,6 @@ function Show-Config([string]$file) {
 }
 
 function Save-Config {
-    if ($directoryList.Items.Count -eq 0) {
-        throw '请至少添加一个文档目录。'
-    }
     $settings = @{
         host = $hostField.Text.Trim()
         port = [int]$portField.Value
@@ -494,6 +494,7 @@ function Set-State([string]$state) {
     $stopService.Enabled = ($null -ne $script:serviceProcess) -and (-not $script:exitRequested)
     $applyConfig.Enabled = $script:configReady -and (-not $transition)
     $openBrowser.Enabled = [bool]$script:serviceUrl -and (-not $transition)
+    Update-RemoteAvailability
 }
 
 function Start-WebService {
@@ -567,8 +568,15 @@ function Read-ServiceLog([string]$name) {
             return
         }
         $script:logTasks[$name] = $script:logReaders[$name].ReadLineAsync()
-        if ($name -eq 'out' -and $line.StartsWith('{"event":"listening",')) {
+        $info = $null
+        if ($name -eq 'out' -and $line.TrimStart().StartsWith('{')) {
             $info = ConvertFrom-Json -InputObject $line -ErrorAction SilentlyContinue
+        }
+        if ($info.event -eq 'remote-result') {
+            Receive-RemoteResult $info
+            continue
+        }
+        if ($info.event -eq 'listening') {
             $url = $null
             if ([Uri]::TryCreate([string]$info.url, [UriKind]::Absolute, [ref]$url) -and $url.Scheme -eq 'http') {
                 $script:serviceUrl = $url.AbsoluteUri
@@ -585,6 +593,7 @@ function Read-ServiceLog([string]$name) {
 $poll = [Windows.Forms.Timer]::new()
 $poll.Interval = 125
 $poll.Add_Tick({
+    Check-RemoteRequestTimeout
     $process = $script:serviceProcess
     if (-not $process) {
         return
@@ -615,6 +624,7 @@ $poll.Add_Tick({
     $script:serviceUrl = $null
     $script:logTasks.Clear()
     $script:logReaders.Clear()
+    Reset-RemoteManager
     $process.Dispose()
     if (-not $expectedExit -and $status -ne 0) {
         Write-Log "Web 服务已退出，退出码 $status。"

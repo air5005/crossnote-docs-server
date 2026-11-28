@@ -60,14 +60,14 @@ export async function writeConfig(filename, value) {
   }
 }
 
-export async function resolveSettings(options, positionals) {
+export async function resolveSettings(options, positionals, { allowEmpty = false } = {}) {
   const config = options.config ? await loadConfig(options.config) : normalizeConfig(null, process.cwd());
   const settings = normalizeConfig({
     host: options.host ?? config.host,
     port: options.port ?? config.port,
     directories: [...config.directories, ...positionals],
   }, process.cwd());
-  if (!settings.directories.length) throw new Error('请指定至少一个文档目录');
+  if (!settings.directories.length && !allowEmpty) throw new Error('请指定至少一个文档目录');
 
   const roots = new Map();
   for (const directory of settings.directories) {

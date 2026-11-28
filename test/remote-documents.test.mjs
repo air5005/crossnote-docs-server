@@ -1,0 +1,100 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { createServer, request } from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { createDocumentServer } from '../src/server.mjs';
+
+async function listen(t, server) {
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  return new URL('http://127.0.0.1:' + server.address().port);
+}
+
+test('mounts read-only remote files alongside local files and tolerates disconnection', async (t) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'crossnote-remote-gateway-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  await writeFile(path.join(directory, 'guide.md'), '# local');
+  const markdown = [
+    '# Guide', '### 章节 A', '[定位](#章节-a)',
+    '[链接](../manual.pdf#page=2)', '![配图](../image.png)',
+    '<script>alert(1)</script>', '![外站](https://example.com/track.png)',
+  ].join('\n\n');
+  const entries = [
+    { path: 'nested/guide.md', name: 'guide.md', type: 'markdown', absolutePath: '/private/guide.md' },
+    { path: 'manual.pdf', name: 'manual.pdf', type: 'pdf' },
+  ];
+  const upstream = await listen(t, createServer((req, res) => {
+    const url = new URL(req.url, 'http://localhost');
+    if (url.pathname === '/v1/tree' || url.pathname === '/v1/search') {
+      res.end(JSON.stringify({ entries, hasMore: false }));
+      return;
+    }
+    const file = url.searchParams.get('path');
+    if (file === 'nested/guide.md') {
+      res.writeHead(200, { 'Content-Length': Buffer.byteLength(markdown) }).end(markdown);
+    } else if (file === 'manual.pdf' && req.headers.range === 'bytes=0-3') {
+      res.writeHead(206, { 'Content-Length': 4, 'Content-Range': 'bytes 0-3/8', 'Accept-Ranges': 'bytes' }).end('%PDF');
+    } else if (file === 'big.json') {
+      res.writeHead(200, { 'Content-Length': 16 * 1024 * 1024 + 1 }).end();
+    } else if (file === 'image.png') {
+      res.writeHead(200, { 'Content-Type': 'text/html', 'Content-Length': 3 }).end('png');
+    } else {
+      res.writeHead(404).end();
+    }
+  }));
+  let online = true;
+  const remoteRegistry = {
+    list: () => [{ id: 'one', name: 'Linux', online, directory: '/private' }],
+    request: (_id, endpoint, options) => new Promise((resolve, reject) => {
+      request(new URL(endpoint, upstream), options, resolve).once('error', reject).end();
+    }),
+  };
+  const origin = await listen(t, createDocumentServer({ roots: [directory], remoteRegistry, vendors: new Map() }));
+  const get = (route, query = {}, options) =>
+    fetch(new URL(route + '?' + new URLSearchParams(query), origin), options);
+  const remote = { root: 'remote:one' };
+  const { roots } = await (await get('/api/tree')).json();
+  assert.deepEqual(roots[1], { id: remote.root, key: remote.root, name: 'Linux', remote: true, online: true });
+  const tree = await (await get('/api/tree', remote)).json();
+  assert.equal(tree.entries[0].remote, true);
+  assert.equal(tree.entries[0].absolutePath, undefined);
+  const search = await (await get('/api/search', { q: 'guide' })).json();
+  assert.ok(search.entries.some((entry) => entry.root === '0'));
+  assert.ok(search.entries.some((entry) => entry.root === remote.root));
+  const note = { ...remote, path: 'nested/guide.md' };
+  assert.equal((await get('/api/markdown', note, {
+    method: 'POST', headers: { Origin: origin.origin },
+  })).status, 405);
+  const preview = await get('/view/markdown', note);
+  assert.equal(preview.status, 200);
+  assert.match(preview.headers.get('content-security-policy'), /default-src 'none'/);
+  const html = await preview.text();
+  assert.match(html, /<h1[^>]*>Guide<\/h1>/);
+  assert.match(html, /id="章节-a"/);
+  assert.match(html, /data-document-path="manual\.pdf"/);
+  assert.match(html, /\/api\/remote-image\?root=remote%3Aone&amp;path=image\.png/);
+  assert.doesNotMatch(html, /<script>|src="https:\/\/example/);
+
+  const image = await get('/api/remote-image', { ...remote, path: 'image.png' });
+  assert.equal(image.headers.get('content-type'), 'image/png');
+  assert.equal(await image.text(), 'png');
+  assert.equal((await get('/api/remote-image', { ...remote, path: 'site.html' })).status, 404);
+  const pdf = await get('/view/pdf', { ...remote, path: 'manual.pdf' }, { headers: { Range: 'bytes=0-3' } });
+  assert.equal(pdf.status, 206);
+  assert.equal(pdf.headers.get('content-range'), 'bytes 0-3/8');
+  assert.equal(await pdf.text(), '%PDF');
+  assert.equal((await get('/api/format', { ...remote, path: 'big.json' })).status, 413);
+
+  online = false;
+  assert.equal((await (await get('/api/tree')).json()).roots[1].online, false);
+  assert.equal((await get('/api/tree', remote)).status, 503);
+  assert.deepEqual((await (await get('/api/search', { q: 'guide' })).json()).entries.map(({ root }) => root), ['0']);
+
+  const remoteOnly = await listen(t, createDocumentServer({ roots: [], remoteRegistry, vendors: new Map() }));
+  assert.equal((await fetch(new URL('/', remoteOnly))).status, 200);
+  assert.equal((await (await fetch(new URL('/api/tree', remoteOnly))).json()).roots.length, 1);
+});
