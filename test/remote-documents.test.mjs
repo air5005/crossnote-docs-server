@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer, request } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { createRemoteRegistry } from '../src/remote-ssh.mjs';
 import { createDocumentServer } from '../src/server.mjs';
 
 async function listen(t, server) {
@@ -13,6 +15,31 @@ async function listen(t, server) {
   await once(server, 'listening');
   return new URL('http://127.0.0.1:' + server.address().port);
 }
+
+test('publishes canonical host IPs for each remote mount in the tree and status', async (t) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'crossnote-remote-hosts-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const configPath = path.join(directory, 'config.yaml');
+  const profile = { username: 'reader', port: 22, fingerprint: 'SHA256:' + 'A'.repeat(43) };
+  const linux = { ...profile, name: 'Linux', host: '192.0.2.10', id: randomUUID(), directory: '/docs' };
+  const extra = { ...profile, name: 'Other login', host: '::ffff:192.0.2.10', port: 2222, username: 'other',
+    id: randomUUID(), roots: [{ id: randomUUID(), path: '/a' }, { id: randomUUID(), path: '/b' }] };
+  const mac = { ...profile, name: 'Mac', host: '[2001:db8:0:0::1]', id: randomUUID(), directory: '/docs' };
+  await writeFile(configPath + '.remote.json', JSON.stringify({ version: 1, profiles: [linux, extra, mac] }));
+  const remoteRegistry = await createRemoteRegistry({ configPath });
+  t.after(() => remoteRegistry.close());
+  const origin = await listen(t, createDocumentServer({ roots: [directory], remoteRegistry, vendors: new Map() }));
+  const expected = [
+    [linux.id, 'Linux', '192.0.2.10'],
+    ...extra.roots.map((root) => [root.id, extra.name + ' · ' + root.path, '192.0.2.10']),
+    [mac.id, 'Mac', '2001:db8::1'],
+  ].map(([id, name, host]) => ({ id: 'remote:' + id, key: 'remote:' + id, name, host, remote: true, online: false }));
+  const tree = await (await fetch(new URL('/api/tree', origin))).json();
+  assert.equal(Object.hasOwn(tree.roots[0], 'host'), false);
+  assert.deepEqual(tree.roots.slice(1), expected);
+  const status = await (await fetch(new URL('/api/remote-status', origin))).json();
+  assert.deepEqual(status.roots, expected);
+});
 
 test('mounts read-only remote files alongside local files and tolerates disconnection', async (t) => {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'crossnote-remote-gateway-'));

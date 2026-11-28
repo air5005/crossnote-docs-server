@@ -45,9 +45,9 @@ async function readText(incoming, limit) {
 }
 
 export function remoteMounts(registry, signal) {
-  return (registry?.mounts() ?? []).map(({ id, name, online }) => {
+  return (registry?.mounts() ?? []).map(({ id, name, host, online }) => {
     const key = 'remote:' + id;
-    const info = { id: key, key, name, remote: true, online };
+    const info = { id: key, key, name, host, remote: true, online };
     async function open(route, options = {}) {
       if (!online) throw new HttpError(503, '远端节点离线，请在 Windows 管理窗口重新连接');
       let incoming;

@@ -24,6 +24,7 @@ const extensions = new Map([
 const recentStorageKey = 'crossnote-docs-server.recent';
 const recentLimit = 8;
 const expandedFolders = new Set();
+const collapsedHosts = new Set();
 const entriesByPath = new Map();
 const treeLoads = new WeakMap();
 const openViews = new Map();
@@ -63,7 +64,7 @@ function resolveEntryRoot(entry) {
   const match = entry.rootKey
     ? roots.find((root) => root.key === entry.rootKey)
     : roots.find((root) => root.id === (entry.root ?? '0'));
-  if (match) return { ...entry, root: match.id, rootName: match.name, rootKey: match.key, remote: match.remote };
+  if (match) return { ...entry, root: match.id, rootName: match.name, rootKey: match.key, remote: match.remote, host: match.host };
   if (rootMetadataLoaded && !entry.rootKey && !roots.length) return entry;
   return undefined;
 }
@@ -232,25 +233,31 @@ function setFolderOpen(entry, button, children, open, signal) {
   return loadTree(entry, children, signal);
 }
 
+function treeButton(label, type) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'tree-row';
+  button.title = label;
+  const icon = document.createElement('span');
+  icon.className = 'tree-icon';
+  icon.dataset.type = type;
+  icon.textContent = icons[type];
+  icon.setAttribute('aria-hidden', 'true');
+  const name = document.createElement('span');
+  name.className = 'file-name';
+  name.textContent = label;
+  button.append(icon, name);
+  return button;
+}
+
 function treeRow(entry) {
   const key = documentKey(entry);
   if (entry.type !== 'directory') entriesByPath.set(key, entry);
   const item = document.createElement('li');
-  const button = document.createElement('button');
-  button.type = 'button';
-  button.className = entry.sourceRoot ? 'tree-row tree-root' : 'tree-row';
-  button.title = entry.name;
+  const button = treeButton(entry.name, entry.type);
   button.dataset.document = key;
-  const icon = document.createElement('span');
-  icon.className = 'tree-icon';
-  icon.dataset.type = entry.type;
-  icon.textContent = icons[entry.type];
-  icon.setAttribute('aria-hidden', 'true');
-  const name = document.createElement('span');
-  name.className = 'file-name';
-  name.textContent = entry.name;
-  button.append(icon, name);
   if (entry.sourceRoot) {
+    button.classList.add('tree-root');
     const state = document.createElement('span');
     state.className = 'tree-source';
     state.dataset.source = entry.remote ? 'remote' : 'local';
@@ -270,6 +277,7 @@ function treeRow(entry) {
       void setFolderOpen(entry, button, children, children.hidden, treeRequest.signal);
     });
   } else {
+    if (current && documentKey(current.entry) === key) button.setAttribute('aria-current', 'true');
     button.addEventListener('click', () => openDocument(entry));
   }
   return item;
@@ -298,6 +306,48 @@ function showRootFolders() {
 
 function matchesSource(source) {
   return selectedSource === 'all' || source === selectedSource;
+}
+
+function setHostOpen(group, open) {
+  group.firstElementChild.setAttribute('aria-expanded', String(open));
+  group.lastElementChild.hidden = !open;
+  if (open) collapsedHosts.delete(group.dataset.host);
+  else collapsedHosts.add(group.dataset.host);
+}
+
+function createHostGroup(host) {
+  const group = document.createElement('li');
+  group.dataset.host = host;
+  group.dataset.source = 'remote';
+  const button = treeButton(host, 'directory');
+  button.classList.add('tree-host');
+  const mounts = document.createElement('ul');
+  mounts.className = 'file-list';
+  group.append(button, mounts);
+  setHostOpen(group, !collapsedHosts.has(host));
+  button.addEventListener('click', () => setHostOpen(group, mounts.hidden));
+  return group;
+}
+
+function rootRows() {
+  const groups = new Map();
+  const rows = [];
+  for (const { id, key, name, remote, online, host } of roots) {
+    const row = treeRow({ type: 'directory', path: '', root: id, rootKey: key, name, remote, online, sourceRoot: true });
+    row.dataset.source = remote ? 'remote' : 'local';
+    if (!remote || !host) {
+      rows.push(row);
+      continue;
+    }
+    let group = groups.get(host);
+    if (!group) {
+      group = createHostGroup(host);
+      groups.set(host, group);
+      rows.push(group);
+    }
+    group.lastElementChild.append(row);
+  }
+  return rows;
 }
 
 function filterRootRows() {
@@ -337,21 +387,17 @@ async function readTree(directory, container, signal) {
       rootMetadataLoaded = true;
       showRecentDocuments();
     }
-    const supportedEntries = isRoot && showRootFolders()
-      ? roots.map(({ id, key, name, remote, online }) => ({
-        type: 'directory', path: '', root: id, rootKey: key, name, remote, online, sourceRoot: true,
-      }))
-      : entries.filter((entry) => Object.hasOwn(icons, entry.type));
-    const rows = supportedEntries.map((entry) => {
-      const row = treeRow(entry);
-      if (isRoot) row.dataset.source = entry.remote ? 'remote' : 'local';
-      return row;
-    });
+    const rows = isRoot && showRootFolders() ? rootRows() :
+      entries.filter((entry) => Object.hasOwn(icons, entry.type)).map((entry) => {
+        const row = treeRow(entry);
+        if (isRoot) row.dataset.source = 'local';
+        return row;
+      });
     container.replaceChildren(...rows);
     container.dataset.loaded = 'true';
     if (isRoot) {
       filterRootRows();
-    } else if (!supportedEntries.length) {
+    } else if (!rows.length) {
       directoryMessage(container, '没有可查看的文件。');
     }
   } catch (error) {
@@ -379,7 +425,7 @@ function refreshTree() {
   treeMessage.textContent = '正在读取目录…';
   treeMessage.hidden = false;
   void loadTree(null, rootList, treeRequest.signal);
-  if (current) void revealCurrentFile();
+  if (current) void revealCurrentFile(false);
 }
 
 function findTreeItem(container, entry) {
@@ -387,7 +433,7 @@ function findTreeItem(container, entry) {
   return Array.from(container.children).find((item) => item.children[0]?.dataset.document === key);
 }
 
-async function revealCurrentFile() {
+async function revealCurrentFile(expandHost = true) {
   const revision = ++revealRevision;
   if (!current) {
     tree.style.removeProperty('--tree-reveal-space');
@@ -401,6 +447,13 @@ async function revealCurrentFile() {
   if (!isCurrent()) return;
   const file = resolveEntryRoot(entry);
   if (!file || !matchesSource(file.remote ? 'remote' : 'local')) return;
+
+  if (file.remote && file.host) {
+    const group = Array.from(container.children).find((row) => row.dataset.host === file.host);
+    if (!group || (!expandHost && group.lastElementChild.hidden)) return;
+    setHostOpen(group, true);
+    container = group.lastElementChild;
+  }
 
   const parts = file.path.split('/');
   const paths = parts.slice(0, -1).map((_, index) => parts.slice(0, index + 1).join('/'));

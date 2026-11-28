@@ -313,7 +313,7 @@ test('migrates roots, applies and rolls back live edits, and lists real SFTP fol
   await writeFile(sidecar, JSON.stringify({ version: 1, profiles: [{ ...profile, id, fingerprint: server.fingerprint }] }));
   const registry = await createRemoteRegistry({ configPath, binariesDirectory });
   t.after(() => registry.close());
-  assert.deepEqual(registry.mounts(), [{ id, name: source.name, online: false }]);
+  assert.deepEqual(registry.mounts(), [{ id, name: source.name, host: source.host, online: false }]);
   await registry.deploy({ ...connection, id });
   const authBefore = server.trace.auth.length;
   assert.deepEqual(await registry.suggestDirectories({ id, directory: '/data/' }), ['/data/Beta', '/data/Blue', '/data/Other']);
@@ -353,7 +353,7 @@ test('migrates roots, applies and rolls back live edits, and lists real SFTP fol
   }
   await registry.setDirectories(id, [last.path]);
   assert.deepEqual(registry.list()[0].roots, [last]);
-  assert.deepEqual(registry.mounts(), [{ id: last.id, name: source.name, online: true }]);
+  assert.deepEqual(registry.mounts(), [{ id: last.id, name: source.name, host: source.host, online: true }]);
   await assert.rejects(registry.request(id, '/v1/tree?path='), { code: 'REMOTE_NOT_FOUND' });
   await registry.setDirectories(id, []);
   assert.deepEqual(registry.mounts(), []);

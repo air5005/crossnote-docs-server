@@ -646,6 +646,7 @@ export async function createRemoteRegistry({ configPath, binariesDirectory } = {
       return [...profiles.values()].flatMap((profile) => profile.roots.map((root) => ({
         id: root.id,
         name: profile.roots.length === 1 ? profile.name : profile.name + ' · ' + root.path,
+        host: profile.host,
         online: isOnline(profile.id),
       })));
     },
