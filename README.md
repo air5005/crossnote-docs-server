@@ -20,7 +20,7 @@
 | Word（`.docx`） | 可切换「适应宽度」和「原始大小」，按标题级别在目录中跳转。字体、复杂表格和分页可能与桌面 Word 有差异。旧版 `.doc` 可先转换为 DOCX 或 PDF。 |
 | Excel（`.xlsx`） | 只读查看工作表和单元格，支持切换工作表、按行和列翻页。文件大小上限为 16 MiB。旧版 `.xls` 可先另存为 XLSX。 |
 | JSON（`.json`） | 可切换格式化、原文和自动换行。单文件预览上限为 16 MiB。 |
-| JSON Lines（`.jsonl`） | 本地和远端文件均按需分段读取，超过 16 MiB 也可直接打开。每页最多 100 行，支持前后翻页、格式化本页和自动换行。超长单行分段显示并保留原行号，无效 JSON 单独标记。 |
+| JSON Lines（`.jsonl`） | 从 v1.0.7 起，本地和远端文件均按需分段读取，超过 16 MiB 也可直接打开。每页最多 100 行，支持前后翻页、格式化本页和自动换行。超长单行分段显示并保留原行号，无效 JSON 单独标记。 |
 | XMind（`.xmind`） | 可切换工作表、折叠分支和缩放。支持 `content.json` 和 XMind 8 的 `content.xml` 文档，单文件预览上限为 32 MiB。 |
 
 ## 按平台启动
@@ -129,7 +129,7 @@ npm start -- "./Project Docs" ./manuals --port 8081
 
 ## 接入远程文档
 
-从 `v1.0.6` 起，可以在 Windows 管理窗口接入 SSH 节点。下载 Windows x64 便携包，解压后打开 `CrossnoteDocs.exe` 即可开始配置。[下载 v1.0.6](https://github.com/air5005/crossnote-docs-server/releases/tag/v1.0.6)
+从 `v1.0.6` 起，可以在 Windows 管理窗口接入 SSH 节点。下载 Windows x64 便携包，解压后打开 `CrossnoteDocs.exe` 即可开始配置。[下载最新正式版](https://github.com/air5005/crossnote-docs-server/releases/latest)
 
 Windows 管理窗口可以通过 SSH 把远程目录接入当前文档库。支持 Linux x64、Linux ARM64、macOS Intel 和 macOS Apple Silicon。远端需要已经启用 SSH 密码登录、SFTP、远程命令执行和 SSH TCP 转发。使用能读取目标目录且主目录可写的普通账号即可。macOS 上需要开启「远程登录」，受隐私保护的目录还需要对应的系统权限。
 
@@ -213,7 +213,7 @@ npm.cmd run build:remote-node
 `npm test` 检查文件树、预览、SSH 节点和配置迁移，并在 Windows 上测试 DPAPI 密码保存与重连。Go 节点测试可在 `remote-node/` 下运行 `go test ./...`。推送打包相关改动到 `main` 后，Actions 会构建并提供测试用产物。发布正式下载包时按以下步骤操作。
 
 1. 更新 `package.json` 的 `version`，提交并推送到 `main`。
-2. 从包含该版本和发布工作流的提交创建匹配标签，例如 `1.0.6` 对应 `v1.0.6`。从 GitHub 网页或使用个人账号认证的 GitHub CLI 发布 Release。
+2. 从包含该版本和发布工作流的提交创建匹配标签，例如 `1.0.7` 对应 `v1.0.7`。从 GitHub 网页或使用个人账号认证的 GitHub CLI 发布 Release。
 3. GitHub Actions 从标签对应的提交构建和测试 Windows x64、Linux x64、macOS 通用版及 Lite 包，然后把四个下载包附加到该 Release 的 Assets。可在 [Actions](https://github.com/air5005/crossnote-docs-server/actions) 查看进度，或手动运行 `Build portable packages` 验证打包。
 
 公开仓库使用 GitHub 标准托管运行器，构建免费。Actions 中转产物保留 1 天，Release 下载包单独保存。若仓库启用不可变 Release，须在草稿阶段添加附件后再发布。[GitHub Release 管理说明](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository)
