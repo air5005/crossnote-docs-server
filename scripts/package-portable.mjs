@@ -81,12 +81,15 @@ async function build() {
     console.log(usage);
     return;
   }
-  if (!['win32', 'linux'].includes(process.platform) || process.arch !== 'x64') {
-    throw new Error('请在 Windows x64 或 Linux x64 上分别打包对应的便携版。');
+  const { platform, arch } = process;
+  const platformNames = { win32: 'windows', linux: 'linux', darwin: 'macos' };
+  if (!Object.hasOwn(platformNames, platform) || (arch !== 'x64' && !(platform === 'darwin' && arch === 'arm64'))) {
+    throw new Error('请在 Windows x64、Linux x64 或 macOS（x64、arm64）上分别打包对应的便携版。');
   }
   if (Number(process.versions.node.split('.')[0]) < 22) throw new Error('需要 Node.js 22 或更高版本。');
 
-  const windows = process.platform === 'win32';
+  const windows = platform === 'win32';
+  const linux = platform === 'linux';
   const manifestFile = path.join(project, 'package.json');
   const manifest = JSON.parse(await readFile(manifestFile, 'utf8'));
   const dependencies = path.join(project, 'node_modules');
@@ -104,12 +107,12 @@ async function build() {
 
   const executable = await realpath(process.execPath);
   const license = await nodeLicense(executable);
-  const name = `${manifest.name}-${manifest.version}-${windows ? 'windows' : 'linux'}-x64`;
+  const name = `${manifest.name}-${manifest.version}-${platformNames[platform]}-${arch}`;
   const requested = path.resolve(values.out ?? path.join(project, 'dist', name));
   const appFiles = ['src', 'public', 'examples', 'package.json', 'README.md', 'config.example.yaml'];
   appFiles.push(path.join('scripts', 'patch-crossnote.mjs'));
   if (windows) appFiles.push('windows');
-  else appFiles.push('crossnote.sh', path.join('scripts', 'linux-service.mjs'));
+  if (linux) appFiles.push('crossnote.sh', path.join('scripts', 'linux-service.mjs'));
   const sourceDirectories = [dependencies, ...appFiles.map((entry) => path.join(project, entry))];
   function checkOutput(candidate) {
     if (within(candidate, project) || sourceDirectories.some((source) => within(source, candidate))) {
@@ -144,7 +147,7 @@ async function build() {
       const launcher = path.join(staging, 'start.sh');
       await copyFile(path.join(project, 'scripts', 'start-portable.sh'), launcher);
       await chmod(launcher, 0o755);
-      await chmod(path.join(staging, 'crossnote.sh'), 0o755);
+      if (linux) await chmod(path.join(staging, 'crossnote.sh'), 0o755);
     }
     await cp(dependencies, path.join(staging, 'node_modules'), {
       recursive: true,

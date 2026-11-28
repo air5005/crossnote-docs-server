@@ -1,68 +1,57 @@
 # Crossnote Docs Server
 
-在 Windows 或 Linux 上启动文档服务，在浏览器中打开指定目录。可以同时添加多个目录，并在整个文档库中查找文件。
+把一个或多个本地目录作为文档库，在浏览器里浏览文件树、按文件名或路径查找，并打开多个文档标签。Markdown 使用 Crossnote 渲染，可在浏览器中编辑并保存回磁盘。PDF、Word、JSON、JSON Lines 和 XMind 可在同一页面预览。
 
-| 文件类型 | 浏览器中的操作 |
+- [支持的文件](#支持的文件)
+- [按平台启动](#按平台启动)
+- [配置文档目录和端口](#配置文档目录和端口)
+- [浏览和编辑文档](#浏览和编辑文档)
+- [局域网部署](#局域网部署)
+- [常见问题](#常见问题)
+- [构建与发布](#构建与发布)
+
+## 支持的文件
+
+| 文件类型 | 浏览器中的操作与限制 |
 | --- | --- |
-| Markdown (`.md`、`.markdown`、`.mdx`) | 使用和 Markdown Preview Enhanced 相同的 Crossnote 预览，显示 Mermaid、标题目录和相对路径图片。编辑后保存回原文件。 |
-| PDF (`.pdf`) | 使用浏览器的 PDF 查看器在页面内阅读。 |
-| Word (`.docx`) | 使用 `docx-preview` 阅读。右侧「目录」按 Word 标题级别导航。字体、复杂表格和分页可能和桌面 Word 有差异。 |
-| JSON (`.json`) | 格式化和查看原文，可切换自动换行。 |
-| JSON Lines (`.jsonl`) | 按行编号分页查看，可切换原文、格式化和自动换行。无效行单独标记。预览上限为 16 MiB。 |
-| XMind (`.xmind`) | 查看思维导图，可切换工作表、折叠分支和缩放。支持 `content.json` 和 XMind 8 的 `content.xml` 文档。 |
+| Markdown（`.md`、`.markdown`、`.mdx`） | 使用与 Markdown Preview Enhanced 相同的 Crossnote 预览引擎，支持 Mermaid、标题目录和相对路径图片。编辑后可写回原文件。 |
+| PDF（`.pdf`） | 在页面内使用浏览器的 PDF 查看器阅读。 |
+| Word（`.docx`） | 可切换「适应宽度」和「原始大小」，按标题级别在目录中跳转。字体、复杂表格和分页可能与桌面 Word 有差异。旧版 `.doc` 可先转换为 DOCX 或 PDF。 |
+| JSON（`.json`） | 可切换格式化、原文和自动换行。单文件预览上限为 16 MiB。 |
+| JSON Lines（`.jsonl`） | 按行号分页，每页 100 行，可切换格式化、原文和自动换行。无效行单独标记，单文件预览上限为 16 MiB。 |
+| XMind（`.xmind`） | 可切换工作表、折叠分支和缩放。支持 `content.json` 和 XMind 8 的 `content.xml` 文档，单文件预览上限为 32 MiB。 |
 
-## 启动
+## 按平台启动
 
-### 便携版
+在 [GitHub Releases](https://github.com/air5005/crossnote-docs-server/releases) 展开所选版本的 **Assets**，下载对应平台的包。便携版带有 Node.js 和运行依赖，完整解压后即可启动。Lite 包和源码使用系统安装的 Node.js。
 
-便携包内含 Node.js 和运行依赖。把压缩包完整解压后直接启动，使用者无需安装 Node.js 或运行 `npm install`。
+### Windows x64 便携版
 
-- **Windows x64** 解压 ZIP，双击 `CrossnoteDocs.exe`。管理窗口直接打开，服务在后台运行。
-- **Linux x64** 解压 tar.gz，进入解压出的目录，运行 `./start.sh /srv/docs`，也可以用 `./start.sh --config ./config.yaml`。
+1. 完整解压 `crossnote-docs-server-windows-x64.zip`，双击 `CrossnoteDocs.exe` 打开管理窗口。
+2. 点「添加目录…」选择文档所在的文件夹。可重复添加多个目录，或用「选择 YAML…」载入已有配置。
+3. 本机试用时，监听地址用 `127.0.0.1`，端口用 `8080`。点「启动服务」，等状态变为「运行中」后点「打开文档库」。
+4. 修改目录、地址或端口后点「保存并应用」。运行中的服务会短暂重启，可在「运行日志」查看结果。
 
-维护者可在对应平台使用 Node.js 22 或更高版本运行 `npm install --omit=dev`，再运行 `npm run package:portable` 生成 `dist/` 下的便携目录。如果本机的 Node.js 安装目录不包含发行包的 `LICENSE`，用 `npm run package:portable -- --node-license <对应版本的 LICENSE 路径>` 指定。Windows 打包需要系统的 .NET Framework C# 编译器。压缩整个便携目录即可分发。
+窗口默认把配置保存到 `%LOCALAPPDATA%\CrossnoteDocsServer\config.yaml`。已有配置时，也可在解压目录打开 PowerShell，任选一条命令启动管理窗口和后台服务。
 
-### 从源码启动
+```powershell
+.\CrossnoteDocs.exe --start
+.\CrossnoteDocs.exe --start ".\config.yaml"
+```
 
-从源码启动需要 Node.js 22 或更高版本。在项目根目录运行 `npm install`，Windows PowerShell 可用 `npm.cmd install`。
+点「最小化到托盘」后服务继续运行。双击通知区域的 Crossnote 图标可恢复管理窗口。关闭管理窗口或从托盘菜单选「退出」，会停止该窗口启动的服务。
 
-### Windows 管理界面
+### Linux x64 便携版
 
-双击 `windows/start.cmd`。在窗口内选择要监听的目录，填写监听 IP 和端口，然后启动服务。界面可停止服务、增删目录、打开浏览器和查看服务日志。修改配置后点击「保存并应用」，运行中的服务会短暂重启。关闭窗口会停止由该窗口启动的服务。
-
-点击窗口右上方的「最小化到托盘」，文档服务会继续运行。双击 Windows 通知区域里的 Crossnote 图标可恢复窗口，也可以右键选择「打开管理窗口」或「退出」。选择「退出」会停止该窗口启动的服务。
-
-配置默认保存在 `%LOCALAPPDATA%\CrossnoteDocsServer\config.yaml`。也可以从命令行运行 `windows\start.cmd "C:\path\config.yaml"` 使用已有的配置文件。
-
-如果已有配置，可以运行 `CrossnoteDocs.exe --start` 打开窗口并立即启动服务。可在 `--start` 后传入 YAML 路径。
-
-### Linux 命令行和 YAML
-
-可以传入一个或多个文档目录：
+解压 `crossnote-docs-server-linux-x64.tar.gz` 后，在解压目录运行以下命令试用。
 
 ```bash
-npm start -- /srv/docs /srv/manuals --port 8080
+./start.sh ./examples
 ```
 
-也可从 `config.example.yaml` 复制一份，修改监听和目录。例如在 `config.yaml` 中写入：
+浏览器打开终端输出的网址，默认是 [http://127.0.0.1:8080](http://127.0.0.1:8080)。将 `./examples` 换成自己的文档目录，或用 `./start.sh --config ./config.yaml` 读取配置。按 `Ctrl+C` 结束前台服务。
 
-```yaml
-host: 192.168.1.179
-port: 8080
-directories:
-  - /srv/docs
-  - /srv/manuals
-```
-
-```bash
-npm start -- --config ./config.yaml
-```
-
-YAML 中的相对路径以配置文件所在目录为基准。命令行的 `--host` 和 `--port` 覆盖 YAML 设置，命令行目录会追加到 YAML 列表中。只在本机试跑时，可以用 `npm start -- ./examples` 后打开 [http://127.0.0.1:8080](http://127.0.0.1:8080)。
-
-### Linux 后台服务和日志
-
-Linux 便携包解压后，可在普通用户权限下通过 `crossnote.sh` 管理后台服务。`start` 支持与前台相同的目录、`--config`、`--host` 和 `--port` 参数。
+长期运行可用 `crossnote.sh` 在普通用户权限下管理后台服务，需要系统提供 `flock`（通常来自 `util-linux`）。
 
 ```bash
 ./crossnote.sh start --config ./config.yaml
@@ -73,55 +62,120 @@ Linux 便携包解压后，可在普通用户权限下通过 `crossnote.sh` 管�
 ./crossnote.sh stop
 ```
 
-`start` 等待服务开始监听后返回终端。修改 YAML 后运行 `reload`，脚本会验证配置，再使用上次的启动参数重启服务。`logs` 显示最近的日志，`logs -f` 实时追踪。按 `Ctrl+C` 可退出实时查看，文档服务会继续运行。
+`start` 等待服务开始监听后返回终端。它也接受文档目录、`--host` 和 `--port` 参数。`reload` 会先校验配置，再用上次的启动参数重启。按 `Ctrl+C` 退出 `logs -f` 时，后台服务继续运行。
 
-日志写入 `${XDG_STATE_HOME:-$HOME/.local/state}/crossnote-docs-server/` 下对应安装目录的 `service.log`，也可用 `CROSSNOTE_STATE_DIR` 指定私有状态目录。`./start.sh` 仍可用于临时前台运行。管理脚本使用 Linux 的 `flock` 命令（Fedora 的 util-linux 软件包提供）。
+日志文件位于 `${XDG_STATE_HOME:-$HOME/.local/state}/crossnote-docs-server/` 下对应安装目录的 `service.log`，也可用 `CROSSNOTE_STATE_DIR` 指定状态目录。升级时先在旧目录执行 `./crossnote.sh stop`，再把配置复制到新目录。如果配置用了相对路径，复制后请核对它们仍指向原文档。
 
-Linux 启动时默认等待 Crossnote 初始化 120 秒。文档较多或位于较慢的挂载盘时，可用 `CROSSNOTE_STARTUP_TIMEOUT_SECONDS=300 ./crossnote.sh start --config ./config.yaml` 延长等待。`reload` 会沿用启动时的设置。
+### macOS 通用便携版
 
-Linux 上每个文档目录的监听扫描会等待上一轮结束。文件变更只会更新已有预览的 Markdown，批量复制或同步文件时无需为每份文档创建渲染引擎。服务启动日志会分别显示文档服务和 Crossnote 渲染进程的 PID。
+下载 `crossnote-docs-server-macos.tar.gz`。一个包同时包含 Apple 芯片（arm64）与 Intel（x64）所需的 Node.js 和运行依赖，`start.sh` 会自动选择匹配的版本。内置的 Node.js 24 官方运行时要求 macOS 13.5 或更高版本。[Node.js 24 平台说明](https://github.com/nodejs/node/blob/v24.x/BUILDING.md#official-binary-platforms-and-toolchains)
 
-## 通过 Linux 服务器 IP 访问
-
-先用 `ip -br address` 查看服务器网卡的 IP。下面用 `192.168.1.179` 举例，请换成服务器的实际 IP。
+完整解压后，在终端进入解压目录，任选一条命令启动。
 
 ```bash
-npm start -- /srv/docs --host 192.168.1.179 --port 8080
+./start.sh ./examples
+./start.sh --config ./config.yaml
 ```
 
-在同一局域网的电脑打开 `http://192.168.1.179:8080`。如果使用 NetBird 等 VPN，也可以将 `--host` 设为服务器的 VPN IP。需要监听所有 IPv4 网卡时用 `--host 0.0.0.0`，浏览器仍填写服务器实际 IP。如果启用了系统防火墙，允许可信来源访问指定的 TCP 端口。
+在浏览器打开终端输出的地址。macOS 版通过终端以前台方式运行，关闭服务时按 `Ctrl+C`。
+
+### Lite 包与源码
+
+`crossnote-docs-server-v<版本>-lite.zip` 包含项目源码和 Windows 启动器。使用 Lite 或源码前，请安装 **Node.js 22 或更高版本**，再进入项目根目录安装运行依赖。
+
+```bash
+npm install --omit=dev
+```
+
+Windows PowerShell 若限制执行 `npm.ps1`，可用 `npm.cmd install --omit=dev`。安装完成后，Windows Lite 用户可双击 `CrossnoteDocs.exe`，源码用户可双击 `windows/start.cmd`。两者都能使用上面的 Windows 管理界面。源码也支持用 `windows\start.cmd "C:\path\config.yaml"` 打开指定配置。
+
+Windows、Linux 和 macOS 都可在终端以前台方式启动。任选一条命令运行，Windows PowerShell 使用 `npm.cmd` 时，将示例里的 `npm` 替换为 `npm.cmd`。
+
+```bash
+npm start -- ./examples
+npm start -- --config ./config.yaml
+```
+
+Linux Lite 或源码也可以用 `./crossnote.sh` 管理后台服务。
+
+## 配置文档目录和端口
+
+日常使用建议复制 [config.example.yaml](config.example.yaml) 为 `config.yaml`，再按需调整。Windows 管理窗口也可以直接编辑并保存这些设置。
+
+```yaml
+host: 127.0.0.1
+port: 8080
+directories:
+  - ./examples
+  # - ./manuals
+```
+
+| 设置 | 含义 |
+| --- | --- |
+| `host` | 监听 IP，默认 `127.0.0.1`。 |
+| `port` | HTTP 端口，默认 `8080`。 |
+| `directories` | 至少添加一个可访问的目录。可用绝对路径，也可用相对 YAML 文件所在目录的路径。Windows 绝对路径可写成 `'D:\Docs'`。 |
+
+直接传入目录可以临时试跑。含空格的路径请加引号，命令行上的相对目录以当前终端目录为基准。
+
+```bash
+npm start -- "./Project Docs" ./manuals --port 8081
+```
+
+同时使用 YAML 和命令行时，`--host` 和 `--port` 覆盖 YAML 设置，命令行指定的文档目录追加到 YAML 的列表。
 
 ## 浏览和编辑文档
 
-把鼠标移到左侧文件树与阅读区之间的分隔线，按住左右拖动即可调整宽度。键盘聚焦分隔线后，也可以按左右键调整。宽度保存在当前浏览器。
+- **找文件。** 展开左侧文件树，或点顶部「查找文件」并输入文件名或相对路径。搜索覆盖已配置目录中的子目录，多个文档目录的结果会标出来源。服务启动时会建立内存索引。磁盘上新增、移动或改名后，可以点文件列表上的「刷新」重新建索引。
+- **切换标签。** 文件在顶部标签里打开。切换标签时，文件树会展开父目录并高亮当前文件。长列表会尽量把当前文件滚到侧栏中间。首页的最近打开记录保存在当前浏览器，可点选重开。
+- **调整侧栏。** 拖动文件树和阅读区之间的分隔线，或聚焦分隔线后按左右方向键。侧栏宽度保存在当前浏览器。小屏幕可点顶部「目录」展开侧栏。
+- **编辑 Markdown。** 打开 [examples/Welcome.md](examples/Welcome.md) 可试用标题目录和 Mermaid。需要编辑时，在 Markdown 预览里右键，选「编辑 Markdown」→「在预览中编辑」。保存后，修改写回原文件。服务进程需要对该文件有写入权限。
+- **按章节阅读 Word。** 打开 DOCX 后点「目录」，按「标题 1」「标题 2」等样式或文档大纲级别跳转，跟随正文滚动标记当前章节。如果目录为空，可在 Word 里为章节标题应用正式标题样式。
 
-在顶部点击「查找文件」或按 `Ctrl+P`（macOS 为 `⌘P`）。按文件名或相对路径查找，未展开的子目录也会匹配。多目录的查找结果显示所属目录。用方向键选择结果，按 Enter 打开。打开多个文件后，可以在顶部标签之间切换或通过 `×` 关闭。
+| 快捷键 | 操作 |
+| --- | --- |
+| `Ctrl+P` / `⌘P` | 打开「查找文件」。 |
+| `↑` / `↓`、`Enter` | 在查找结果中移动并打开所选文件。 |
+| `Esc` | 关闭查找窗口。 |
+| `←` / `→` | 焦点在标签栏时切换文档。 |
+| `Alt+W` | 关闭当前标签。 |
 
-打开文件或切换标签时，左侧文件树会展开相应目录、滚动到当前文件并高亮该文件。
+## 局域网部署
 
-首页显示最近打开的文件和可用快捷键。最近记录保存在当前浏览器，点选后可以重新打开。按 `Alt+W` 可以关闭当前标签。
+默认只监听本机的 `127.0.0.1`。需要从同一局域网或受信任的 VPN 访问时，把 `host` 设为服务器的实际网卡 IP，或在命令行指定 `--host`。在 Linux 上可用 `ip -br address` 查看网卡地址。
 
-服务启动时会扫描目录并在内存建立文件索引。之后的查找使用内存索引，索引过期后会在后台更新。在磁盘上新增、移动或改名后，点击文件列表上的「刷新」可立即重新建立索引。
+```bash
+./start.sh --config ./config.yaml --host 192.168.1.179 --port 8080
+```
 
-打开 `examples/Welcome.md`，查看标题目录和 Mermaid 图。右键选择「编辑 Markdown」→「在预览中编辑」。保存后，用文本编辑器打开同一份 Markdown，确认修改已写回磁盘。
+将 `192.168.1.179` 换成服务器的实际 IP，另一台设备在浏览器打开对应地址。需要监听所有 IPv4 网卡时可用 `0.0.0.0`，浏览器仍填写服务器实际 IP。系统防火墙应只允许可信来源访问该 TCP 端口。
 
-Word 预览默认「适应宽度」。浏览器宽度变化或开关目录时，页面会跟随阅读区调整。可在预览上方切换「原始大小」。点「目录」可展开章节导航，正文滚动时会标记当前章节。目录使用「标题 1」「标题 2」等样式和文档中的大纲级别。如果标题只用了加粗或字号，可以在 Word 中应用正式标题样式。浏览器中的导航独立于 Word 文档正文里的自动目录字段。
+服务通过 HTTP 提供访问，当前没有登录功能。能访问端口的人既可阅读文档，也可编辑权限允许的 Markdown。请将端口限制在可信网络，避免直接暴露到公网。
 
-运行 `npm test` 可以检查文件树、文件查找、Markdown 编辑桥接、PDF 分段读取和服务器 IP 访问。测试使用本地模拟的 Crossnote 服务。实际渲染可用示例 Markdown 和目录中的 PDF、DOCX 在浏览器中检查。
+## 常见问题
 
-## 部署范围
+| 现象 | 检查方法 |
+| --- | --- |
+| 浏览器打不开 | 先确认服务已开始监听。Windows 看「运行日志」，Linux 后台服务用 `./crossnote.sh status` 和 `./crossnote.sh logs`。如果日志提示端口占用，换一个未占用的端口，再按实际地址访问。 |
+| 本机能打开，其他设备打不开 | 确认服务监听服务器 IP 或 `0.0.0.0`，对端使用服务器的实际 IP，再检查两端网络和防火墙。 |
+| 目录为空或找不到文件 | 检查配置路径与读权限，再确认文件扩展名在支持表中。磁盘上的目录或文件变动后，可点「刷新」。 |
+| Linux 启动时提示缺少 `flock` | 安装系统提供的 `util-linux`，或用 `./start.sh --config ./config.yaml` 以前台模式运行。 |
+| 大目录首次启动较慢 | Linux 默认等待 Crossnote 初始化 120 秒。可运行 `CROSSNOTE_STARTUP_TIMEOUT_SECONDS=300 ./crossnote.sh start --config ./config.yaml` 延长等待，`reload` 会沿用该设置。 |
+| macOS 拒绝打开下载的文件 | 确认压缩包来自本项目的 GitHub Releases，再按 Apple 的指引查看「系统设置 → 隐私与安全性」中的提示。[Apple 支持](https://support.apple.com/zh-cn/102445) |
 
-默认监听 `127.0.0.1`。按需用 `--host` 向局域网或 VPN 开放。当前没有登录功能，能访问此端口的人可以查看文档和编辑 Markdown，请把端口限制在可信网络。PDF 和 DOCX 提供预览。旧版 Word 文件可先转换为 `.docx` 或 PDF。
+## 构建与发布
 
-## 发布新版本
+维护者可在对应平台用 Node.js 22 或更高版本执行 `npm install --omit=dev`，再用 `npm run package:portable` 生成 `dist/` 下的当前平台便携目录。Windows 需系统的 .NET Framework C# 编译器。如果 Node.js 安装目录缺少发行包的 `LICENSE`，用 `npm run package:portable -- --node-license <对应版本的 LICENSE 路径>` 指定。macOS 本地打包生成当前架构的目录，发布工作流负责把两种架构合为一个通用包。
 
-1. 修改 `package.json` 中的 `version`，提交并推送到 `main`。
-2. 从包含该版本的提交创建对应标签，例如版本 `1.0.5` 对应 `v1.0.5`，然后在 GitHub Releases 发布。
-3. GitHub Actions 会从标签对应的提交构建并测试 Windows x64、Linux x64 和 Lite 包，完成后自动添加到该 Release 的 Assets。可以在 Actions 查看进度。手动运行 `Build portable packages` 可以先验证打包。
+`npm test` 用模拟 Crossnote 服务检查文件树、查找、Markdown 编辑桥接、PDF 分段读取和服务器 IP 访问等行为。实际渲染可在浏览器里打开示例 Markdown 检查。
 
-公开仓库使用标准托管 Runner，构建免费。Actions 的中转产物保留 1 天，Release 下载包可长期保留。请从 GitHub 网页或使用个人账号认证的 GitHub CLI 发布。若仓库启用了不可变 Release，需在草稿阶段添加附件后再发布。
+1. 更新 `package.json` 的 `version`，提交并推送到 `main`。
+2. 从包含该版本和发布工作流的提交创建匹配标签，例如 `1.0.5` 对应 `v1.0.5`。从 GitHub 网页或使用个人账号认证的 GitHub CLI 发布 Release。
+3. GitHub Actions 从标签对应的提交构建和测试 Windows x64、Linux x64、macOS 通用版及 Lite 包，然后把四个下载包附加到该 Release 的 Assets。可在 [Actions](https://github.com/air5005/crossnote-docs-server/actions) 查看进度，或手动运行 `Build portable packages` 验证打包。
+
+公开仓库使用 GitHub 标准托管运行器，构建免费。Actions 中转产物保留 1 天，Release 下载包单独保存。若仓库启用不可变 Release，须在草稿阶段添加附件后再发布。[GitHub Release 管理说明](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository)
 
 ## 上游项目
 
-- [Crossnote 0.9.44](https://github.com/shd101wyy/crossnote/tree/0.9.44) 提供 Markdown 预览、Mermaid 渲染和编辑。
+- [Crossnote](https://github.com/shd101wyy/crossnote) 提供 Markdown 预览、Mermaid 渲染和编辑。
 - [docx-preview](https://github.com/VolodymyrBaydalka/docxjs) 提供浏览器内 DOCX 预览。
