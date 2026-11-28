@@ -186,12 +186,21 @@ function Update-RemoteAvailability {
     $node = Get-SelectedRemoteNode
     $suggesting = $script:remotePending -and $script:remotePending.Action -eq 'suggest'
     $available = $ready -and (-not $script:remotePending -or $suggesting)
+    $connected = $ready -and [bool]$node.online
+    $needsNoPassword = $connected -and $ui.Password.TextLength -eq 0
     $ui.List.Enabled = $available
     $ui.New.Enabled = $available
     $ui.Refresh.Enabled = $available
     $ui.Password.Enabled = $available
-    $ui.Deploy.Enabled = $available
-    $ui.Deploy.Text = if ($node) { '重新连接' } else { '部署并连接' }
+    $ui.PasswordCue.Visible = $needsNoPassword -and -not $ui.Password.Focused
+    $ui.PasswordHint.Text = if (-not $ready) { '' } elseif ($needsNoPassword) {
+        '已连接，无需重输'
+    } elseif ($connected) { '可使用新输入的密码重新连接' } elseif ($ui.Password.TextLength -eq 0) {
+        '连接时请输入 SSH 密码'
+    } else { '' }
+    $ui.Password.AccessibleDescription = $ui.PasswordHint.Text
+    $ui.Deploy.Enabled = $available -and -not $needsNoPassword
+    $ui.Deploy.Text = if ($needsNoPassword) { '已连接' } elseif ($node) { '重新连接' } else { '部署并连接' }
     $ui.Disconnect.Enabled = $available -and [bool]$node.online
     $ui.Remove.Enabled = $available -and [bool]$node
     $ui.Directory.Enabled = $available
@@ -216,6 +225,10 @@ function Clear-RemoteRequest {
 function Reset-RemoteManager {
     Clear-RemoteRequest
     if ($script:remoteUi) {
+        foreach ($item in $script:remoteUi.List.Items) {
+            $item.Tag.online = $false
+            $item.SubItems[2].Text = '未连接'
+        }
         $script:remoteUi.Password.Clear()
         Reset-RemoteBrowseSession
         Set-RemoteMessage '本地文档服务已停止。请启动服务后重新打开节点管理。' $true
@@ -538,11 +551,22 @@ function Show-RemoteManager {
     $password = [Windows.Forms.TextBox]::new()
     $password.UseSystemPasswordChar = $true
     $password.MaxLength = 1024
+    # Draw the connected cue separately so Password.Text contains only user input.
+    $passwordCue = New-Label '******'
+    $passwordCue.BackColor = $password.BackColor
+    $passwordCue.ForeColor = $colors.Muted
+    $passwordCue.Cursor = [Windows.Forms.Cursors]::IBeam
+    $passwordCue.Visible = $false
+    $password.Controls.Add($passwordCue)
+    $passwordHint = New-Label ''
+    $passwordHint.ForeColor = $colors.Muted
     Add-RemoteField $fields '节点名称' $name 0 0
     Add-RemoteField $fields 'SSH IP 地址' $hostName 2 0
     Add-RemoteField $fields 'SSH 端口' $port 0 1
     Add-RemoteField $fields 'SSH 用户名' $username 2 1
     Add-RemoteField $fields 'SSH 密码' $password 0 2
+    $fields.Controls.Add($passwordHint, 2, 2)
+    $fields.SetColumnSpan($passwordHint, 2)
     $layout.Controls.Add($fields, 0, 2)
 
     $directoryEditor = New-Row @(0)
@@ -614,6 +638,7 @@ function Show-RemoteManager {
         Dialog = $dialog; List = $list; Status = $status; Updating = $false
         Name = $name; Host = $hostName; Port = $port; Username = $username
         Password = $password; Directory = $directory; New = $new; Refresh = $refresh
+        PasswordCue = $passwordCue; PasswordHint = $passwordHint
         DirectoryList = $pathList; DirectoryColumns = $directoryColumns; SuggestionPane = $suggestionPane
         Suggestions = $suggestions; SuggestionTimer = $suggestionTimer; SuggestionRevision = 0
         DraftFingerprint = $null; OfflineSuggestions = $false
@@ -641,6 +666,9 @@ function Show-RemoteManager {
     $hostName.Add_TextChanged({ Reset-RemoteBrowseSession })
     $username.Add_TextChanged({ Reset-RemoteBrowseSession })
     $password.Add_TextChanged({ Reset-RemoteBrowseSession })
+    $passwordCue.Add_Click({ [void]$script:remoteUi.Password.Focus() })
+    $password.Add_GotFocus({ Update-RemoteAvailability })
+    $password.Add_LostFocus({ Update-RemoteAvailability })
     $port.Add_ValueChanged({ Reset-RemoteBrowseSession })
     $suggestionTimer.Add_Tick({
         $script:remoteUi.SuggestionTimer.Stop()
