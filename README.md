@@ -34,6 +34,8 @@
 
 配置默认保存在 `%LOCALAPPDATA%\CrossnoteDocsServer\config.yaml`。也可以从命令行运行 `windows\start.cmd "C:\path\config.yaml"` 使用已有的配置文件。
 
+如果已有配置，可以运行 `CrossnoteDocs.exe --start` 打开窗口并立即启动服务。可在 `--start` 后传入 YAML 路径。
+
 ### Linux 命令行和 YAML
 
 可以传入一个或多个文档目录：

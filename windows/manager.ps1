@@ -17,11 +17,96 @@ $script:configReady = $false
 $script:logReaders = @{}
 $script:logTasks = @{}
 
-function New-Button([string]$text) {
+$colors = @{
+    Background = '#EDF4F0'
+    Surface = '#FFFFFF'
+    Field = '#F3F8F5'
+    Line = '#CBDCD3'
+    Text = '#16382E'
+    Muted = '#4D665D'
+    Header = '#143D34'
+    HeaderButton = '#244E44'
+    HeaderHover = '#315E52'
+    HeaderLine = '#5C8779'
+    HeaderText = '#F0F9F4'
+    Primary = '#146E55'
+    PrimaryHover = '#0D5F48'
+    Pressed = '#D6E8DE'
+    Disabled = '#EDF3EF'
+    DisabledText = '#61736B'
+    Danger = '#A02D38'
+    DangerBackground = '#FDF2F2'
+    DangerHover = '#F8DEDF'
+    DangerLine = '#EBC5C9'
+    Running = '#D9F5E4'
+    RunningText = '#145A3E'
+    Waiting = '#FFF2D4'
+    WaitingText = '#735015'
+    Log = '#19372F'
+    LogText = '#E4F1EB'
+}
+foreach ($role in @($colors.Keys)) {
+    $colors[$role] = [Drawing.ColorTranslator]::FromHtml($colors[$role])
+}
+
+$uiFont = [Drawing.Font]::new('Microsoft YaHei UI', [single]9)
+$titleFont = [Drawing.Font]::new('Microsoft YaHei UI', [single]17, [Drawing.FontStyle]::Bold)
+$sectionFont = [Drawing.Font]::new('Microsoft YaHei UI', [single]10, [Drawing.FontStyle]::Bold)
+$fontList = @($uiFont, $titleFont, $sectionFont)
+
+function New-Button([string]$text, [string]$role = 'Default') {
     $button = [Windows.Forms.Button]::new()
     $button.Text = $text
     $button.AutoSize = $true
-    $button.MinimumSize = [Drawing.Size]::new(82, 29)
+    $button.MinimumSize = [Drawing.Size]::new(94, 34)
+    $button.Margin = [Windows.Forms.Padding]::new(0, 0, 8, 0)
+    $button.Padding = [Windows.Forms.Padding]::new(9, 0, 9, 0)
+    $button.FlatStyle = 'Flat'
+    $button.BackColor = $colors.Surface
+    $button.ForeColor = $colors.Text
+    $button.FlatAppearance.BorderColor = $colors.Line
+    $button.FlatAppearance.MouseOverBackColor = $colors.Field
+    $button.FlatAppearance.MouseDownBackColor = $colors.Pressed
+    switch ($role) {
+        'Primary' {
+            $button.BackColor = $colors.Primary
+            $button.ForeColor = $colors.Surface
+            $button.FlatAppearance.BorderColor = $colors.Primary
+            $button.FlatAppearance.MouseOverBackColor = $colors.PrimaryHover
+            $button.FlatAppearance.MouseDownBackColor = $colors.Header
+        }
+        'Danger' {
+            $button.BackColor = $colors.DangerBackground
+            $button.ForeColor = $colors.Danger
+            $button.FlatAppearance.BorderColor = $colors.DangerLine
+            $button.FlatAppearance.MouseOverBackColor = $colors.DangerHover
+            $button.FlatAppearance.MouseDownBackColor = $colors.DangerLine
+        }
+        'Header' {
+            $button.BackColor = $colors.HeaderButton
+            $button.ForeColor = $colors.HeaderText
+            $button.FlatAppearance.BorderColor = $colors.HeaderLine
+            $button.FlatAppearance.MouseOverBackColor = $colors.HeaderHover
+            $button.FlatAppearance.MouseDownBackColor = $colors.Header
+        }
+    }
+    $button.Tag = @{
+        Background = $button.BackColor
+        Foreground = $button.ForeColor
+        Border = $button.FlatAppearance.BorderColor
+    }
+    $button.Add_EnabledChanged({
+        param($control)
+        if ($control.Enabled) {
+            $control.BackColor = $control.Tag.Background
+            $control.ForeColor = $control.Tag.Foreground
+            $control.FlatAppearance.BorderColor = $control.Tag.Border
+        } else {
+            $control.BackColor = $colors.Disabled
+            $control.ForeColor = $colors.DisabledText
+            $control.FlatAppearance.BorderColor = $colors.Line
+        }
+    })
     return $button
 }
 
@@ -30,12 +115,14 @@ function New-Label([string]$text) {
     $label.Text = $text
     $label.Dock = 'Fill'
     $label.TextAlign = 'MiddleLeft'
+    $label.Margin = [Windows.Forms.Padding]::new(0)
     return $label
 }
 
 function New-Row([int[]]$widths) {
     $row = [Windows.Forms.TableLayoutPanel]::new()
     $row.Dock = 'Fill'
+    $row.Margin = [Windows.Forms.Padding]::new(0)
     $row.ColumnCount = $widths.Length
     foreach ($width in $widths) {
         if ($width -eq 0) {
@@ -50,107 +137,218 @@ function New-Row([int[]]$widths) {
 function New-Toolbar {
     $bar = [Windows.Forms.FlowLayoutPanel]::new()
     $bar.Dock = 'Fill'
+    $bar.Margin = [Windows.Forms.Padding]::new(0)
     $bar.WrapContents = $false
     return $bar
 }
 
+function New-Card([int[]]$widths) {
+    $card = New-Row $widths
+    $card.BackColor = $colors.Surface
+    $card.Padding = [Windows.Forms.Padding]::new(14, 7, 14, 12)
+    return $card
+}
+
 $form = [Windows.Forms.Form]::new()
 $form.Text = 'Crossnote 文档服务'
-$form.Font = [Drawing.Font]::new('Microsoft YaHei UI', 9)
+$form.Font = $uiFont
+$form.ForeColor = $colors.Text
+$form.BackColor = $colors.Background
 $form.StartPosition = 'CenterScreen'
-$form.ClientSize = [Drawing.Size]::new(750, 610)
-$form.MinimumSize = [Drawing.Size]::new(650, 550)
 $form.AutoScaleMode = 'Dpi'
+$form.AutoScaleDimensions = [Drawing.SizeF]::new(96, 96)
+$form.ClientSize = [Drawing.Size]::new(790, 640)
+$form.MinimumSize = [Drawing.Size]::new(650, 580)
+
+$appIcon = [Drawing.SystemIcons]::Application
+$loadedIcon = $null
+$iconFile = Join-Path $project 'windows\CrossnoteDocs.ico'
+if ([IO.File]::Exists($iconFile)) {
+    try {
+        $loadedIcon = [Drawing.Icon]::new($iconFile)
+        $appIcon = $loadedIcon
+    } catch {
+        # A missing or invalid optional icon can use the system application icon.
+    }
+}
+$form.Icon = $appIcon
+$headerImage = $appIcon.ToBitmap()
 
 $trayMenu = [Windows.Forms.ContextMenuStrip]::new()
+$trayMenu.Font = $uiFont
 $trayOpen = $trayMenu.Items.Add('打开管理窗口')
 $trayExit = $trayMenu.Items.Add('退出')
 $trayIcon = [Windows.Forms.NotifyIcon]::new()
-$trayIcon.Icon = [Drawing.SystemIcons]::Application
+$trayIcon.Icon = $appIcon
 $trayIcon.Text = $form.Text
 $trayIcon.ContextMenuStrip = $trayMenu
 
 $layout = New-Row @(0)
-$layout.RowCount = 8
-$layout.Padding = [Windows.Forms.Padding]::new(18, 12, 18, 15)
-foreach ($height in @(49, 42, 39, 38)) {
-    [void]$layout.RowStyles.Add([Windows.Forms.RowStyle]::new('Absolute', $height))
-}
-[void]$layout.RowStyles.Add([Windows.Forms.RowStyle]::new('Percent', 55))
-[void]$layout.RowStyles.Add([Windows.Forms.RowStyle]::new('Absolute', 46))
-[void]$layout.RowStyles.Add([Windows.Forms.RowStyle]::new('Absolute', 27))
-[void]$layout.RowStyles.Add([Windows.Forms.RowStyle]::new('Percent', 45))
+$layout.RowCount = 2
+[void]$layout.RowStyles.Add([Windows.Forms.RowStyle]::new('Absolute', 78))
+[void]$layout.RowStyles.Add([Windows.Forms.RowStyle]::new('Percent', 100))
 $form.Controls.Add($layout)
 
-$title = New-Label 'Crossnote 文档服务'
-$title.Font = [Drawing.Font]::new('Microsoft YaHei UI', [single]17, [Drawing.FontStyle]::Bold)
-$titleRow = New-Row @(0, 138)
-$minimizeToTray = New-Button '最小化到托盘'
+$titleRow = New-Row @(52, 0, 121, 126)
+$titleRow.Name = 'manager-header'
+$titleRow.Padding = [Windows.Forms.Padding]::new(20, 0, 18, 0)
+$titleRow.BackColor = $colors.Header
+$titleRow.ForeColor = $colors.HeaderText
+$brand = [Windows.Forms.PictureBox]::new()
+$brand.Size = [Drawing.Size]::new(38, 38)
+$brand.Anchor = 'Left'
+$brand.Margin = [Windows.Forms.Padding]::new(0)
+$brand.SizeMode = 'Zoom'
+$brand.Image = $headerImage
+$title = New-Label $form.Text
+$title.Font = $titleFont
+$serviceState = New-Label ''
+$serviceState.AccessibleName = '服务状态'
+$serviceState.TextAlign = 'MiddleCenter'
+$serviceState.Font = $sectionFont
+$serviceState.Anchor = 'Left, Right'
+$serviceState.Height = 34
+$serviceState.Margin = [Windows.Forms.Padding]::new(0, 0, 10, 0)
+$minimizeToTray = New-Button '最小化到托盘' 'Header'
 $minimizeToTray.Anchor = 'Right'
-$titleRow.Controls.Add($title, 0, 0)
-$titleRow.Controls.Add($minimizeToTray, 1, 0)
+$minimizeToTray.Margin = [Windows.Forms.Padding]::new(0)
+$titleRow.Controls.Add($brand, 0, 0)
+$titleRow.Controls.Add($title, 1, 0)
+$titleRow.Controls.Add($serviceState, 2, 0)
+$titleRow.Controls.Add($minimizeToTray, 3, 0)
 $layout.Controls.Add($titleRow, 0, 0)
 
-$configRow = New-Row @(81, 0, 107)
+$body = New-Row @(0)
+$body.Padding = [Windows.Forms.Padding]::new(18, 14, 18, 16)
+$body.RowCount = 4
+[void]$body.RowStyles.Add([Windows.Forms.RowStyle]::new('Absolute', 138))
+[void]$body.RowStyles.Add([Windows.Forms.RowStyle]::new('Percent', 51))
+[void]$body.RowStyles.Add([Windows.Forms.RowStyle]::new('Absolute', 50))
+[void]$body.RowStyles.Add([Windows.Forms.RowStyle]::new('Percent', 49))
+$layout.Controls.Add($body, 0, 1)
+
+$settings = New-Card @(0)
+$settings.Margin = [Windows.Forms.Padding]::new(0, 0, 0, 10)
+$settings.RowCount = 3
+[void]$settings.RowStyles.Add([Windows.Forms.RowStyle]::new('Absolute', 28))
+[void]$settings.RowStyles.Add([Windows.Forms.RowStyle]::new('Absolute', 38))
+[void]$settings.RowStyles.Add([Windows.Forms.RowStyle]::new('Percent', 100))
+$settingsTitle = New-Label '服务设置'
+$settingsTitle.Font = $sectionFont
+$settings.Controls.Add($settingsTitle, 0, 0)
+
+$configRow = New-Row @(82, 0, 118)
 $configField = [Windows.Forms.TextBox]::new()
 $configField.ReadOnly = $true
-$configField.Dock = 'Fill'
-$configField.Margin = [Windows.Forms.Padding]::new(3, 8, 3, 3)
+$configField.BackColor = $colors.Field
+$configField.BorderStyle = 'FixedSingle'
+$configField.Anchor = 'Left, Right'
+$configField.Margin = [Windows.Forms.Padding]::new(0, 0, 10, 0)
+$configField.AccessibleName = '配置文件'
+$configTooltip = [Windows.Forms.ToolTip]::new()
+$configField.Add_TextChanged({
+    $configTooltip.SetToolTip($configField, $configField.Text)
+})
 $openConfig = New-Button '选择 YAML…'
+$openConfig.Anchor = 'Left, Right'
+$openConfig.Margin = [Windows.Forms.Padding]::new(0)
 $configRow.Controls.Add((New-Label '配置文件'), 0, 0)
 $configRow.Controls.Add($configField, 1, 0)
 $configRow.Controls.Add($openConfig, 2, 0)
-$layout.Controls.Add($configRow, 0, 1)
+$settings.Controls.Add($configRow, 0, 1)
 
-$listenRow = New-Row @(81, 0, 53, 100)
+$listenRow = New-Row @(82, 0, 62, 118)
 $hostField = [Windows.Forms.TextBox]::new()
-$hostField.Dock = 'Fill'
-$hostField.Margin = [Windows.Forms.Padding]::new(3, 7, 3, 3)
+$hostField.Anchor = 'Left, Right'
+$hostField.BorderStyle = 'FixedSingle'
+$hostField.Margin = [Windows.Forms.Padding]::new(0, 0, 16, 0)
+$hostField.AccessibleName = '监听地址'
 $portField = [Windows.Forms.NumericUpDown]::new()
-$portField.Dock = 'Fill'
+$portField.Anchor = 'Left, Right'
+$portField.BorderStyle = 'FixedSingle'
 $portField.Maximum = 65535
-$portField.Margin = [Windows.Forms.Padding]::new(3, 7, 3, 3)
+$portField.Margin = [Windows.Forms.Padding]::new(0)
+$portField.AccessibleName = '端口'
 $listenRow.Controls.Add((New-Label '监听地址'), 0, 0)
 $listenRow.Controls.Add($hostField, 1, 0)
 $listenRow.Controls.Add((New-Label '端口'), 2, 0)
 $listenRow.Controls.Add($portField, 3, 0)
-$layout.Controls.Add($listenRow, 0, 2)
+$settings.Controls.Add($listenRow, 0, 2)
+$body.Controls.Add($settings, 0, 0)
 
-$directoryRow = New-Row @(81, 0)
-$directoryActions = New-Toolbar
+$directories = New-Card @(0)
+$directories.RowCount = 2
+[void]$directories.RowStyles.Add([Windows.Forms.RowStyle]::new('Absolute', 42))
+[void]$directories.RowStyles.Add([Windows.Forms.RowStyle]::new('Percent', 100))
+$directoryRow = New-Row @(0, 114, 108)
+$directoryTitle = New-Label '文档目录'
+$directoryTitle.Font = $sectionFont
 $addFolder = New-Button '添加目录…'
 $removeFolder = New-Button '移除所选'
-$directoryActions.Controls.AddRange(@($addFolder, $removeFolder))
-$directoryRow.Controls.Add((New-Label '文档目录'), 0, 0)
-$directoryRow.Controls.Add($directoryActions, 1, 0)
-$layout.Controls.Add($directoryRow, 0, 3)
+$addFolder.Anchor = 'Left, Right'
+$removeFolder.Anchor = 'Left, Right'
+$removeFolder.Margin = [Windows.Forms.Padding]::new(0)
+$directoryRow.Controls.Add($directoryTitle, 0, 0)
+$directoryRow.Controls.Add($addFolder, 1, 0)
+$directoryRow.Controls.Add($removeFolder, 2, 0)
+$directories.Controls.Add($directoryRow, 0, 0)
 
+$directoryPane = [Windows.Forms.Panel]::new()
+$directoryPane.Dock = 'Fill'
+$directoryPane.Margin = [Windows.Forms.Padding]::new(0, 3, 0, 0)
+$directoryPane.Padding = [Windows.Forms.Padding]::new(9, 7, 9, 7)
+$directoryPane.BackColor = $colors.Field
 $directoryList = [Windows.Forms.ListBox]::new()
 $directoryList.Dock = 'Fill'
+$directoryList.BorderStyle = 'None'
+$directoryList.BackColor = $colors.Field
 $directoryList.IntegralHeight = $false
 $directoryList.HorizontalScrollbar = $true
 $directoryList.SelectionMode = 'MultiExtended'
-$layout.Controls.Add($directoryList, 0, 4)
+$directoryList.AccessibleName = '已添加的文档目录'
+$directoryEmpty = New-Label '点击「添加目录…」，选择要在文档库中查看的文件夹。'
+$directoryEmpty.TextAlign = 'MiddleCenter'
+$directoryEmpty.ForeColor = $colors.Muted
+$directoryPane.Controls.Add($directoryList)
+$directoryPane.Controls.Add($directoryEmpty)
+$directoryEmpty.BringToFront()
+$directories.Controls.Add($directoryPane, 0, 1)
+$body.Controls.Add($directories, 0, 1)
 
 $serviceActions = New-Toolbar
-$startService = New-Button '启动服务'
-$stopService = New-Button '停止服务'
+$serviceActions.Padding = [Windows.Forms.Padding]::new(0, 8, 0, 0)
+$startService = New-Button '启动服务' 'Primary'
+$stopService = New-Button '停止服务' 'Danger'
 $applyConfig = New-Button '保存并应用'
 $openBrowser = New-Button '打开文档库'
-$serviceState = [Windows.Forms.Label]::new()
-$serviceState.AutoSize = $true
-$serviceState.Margin = [Windows.Forms.Padding]::new(8, 9, 0, 0)
-$serviceActions.Controls.AddRange(@($startService, $stopService, $applyConfig, $openBrowser, $serviceState))
-$layout.Controls.Add($serviceActions, 0, 5)
+$serviceActions.Controls.AddRange(@($startService, $stopService, $applyConfig, $openBrowser))
+$body.Controls.Add($serviceActions, 0, 2)
 
-$layout.Controls.Add((New-Label '运行日志'), 0, 6)
+$logs = New-Card @(0)
+$logs.RowCount = 2
+[void]$logs.RowStyles.Add([Windows.Forms.RowStyle]::new('Absolute', 31))
+[void]$logs.RowStyles.Add([Windows.Forms.RowStyle]::new('Percent', 100))
+$logTitle = New-Label '运行日志'
+$logTitle.Font = $sectionFont
+$logs.Controls.Add($logTitle, 0, 0)
+$logPane = [Windows.Forms.Panel]::new()
+$logPane.Dock = 'Fill'
+$logPane.Margin = [Windows.Forms.Padding]::new(0)
+$logPane.Padding = [Windows.Forms.Padding]::new(11, 7, 8, 7)
+$logPane.BackColor = $colors.Log
 $log = [Windows.Forms.TextBox]::new()
 $log.ReadOnly = $true
 $log.Multiline = $true
 $log.WordWrap = $false
 $log.ScrollBars = 'Both'
 $log.Dock = 'Fill'
-$layout.Controls.Add($log, 0, 7)
+$log.BorderStyle = 'None'
+$log.BackColor = $colors.Log
+$log.ForeColor = $colors.LogText
+$log.AccessibleName = '运行日志'
+$logPane.Controls.Add($log)
+$logs.Controls.Add($logPane, 0, 1)
+$body.Controls.Add($logs, 0, 3)
 
 function Write-Log([string]$message) {
     if ($log.TextLength -gt 75000) {
@@ -211,6 +409,13 @@ function Invoke-Config([string]$command, [string]$file, [string]$json) {
     }
 }
 
+function Update-DirectoryList {
+    $empty = $directoryList.Items.Count -eq 0
+    $directoryList.Visible = -not $empty
+    $directoryEmpty.Visible = $empty
+    $removeFolder.Enabled = $directoryList.SelectedItems.Count -gt 0
+}
+
 function Show-Config([string]$file) {
     $settings = @{
         host = '127.0.0.1'
@@ -226,6 +431,7 @@ function Show-Config([string]$file) {
     foreach ($directory in $settings.directories) {
         [void]$directoryList.Items.Add([string]$directory)
     }
+    Update-DirectoryList
     $script:configFile = [IO.Path]::GetFullPath($file)
     $configField.Text = $script:configFile
     $script:configReady = $true
@@ -253,6 +459,18 @@ function Save-Config {
 function Set-State([string]$state) {
     $serviceState.Text = $state
     $transition = $state -in @('正在启动', '正在停止', '正在重新启动')
+    $serviceState.BackColor = $colors.Field
+    $serviceState.ForeColor = $colors.Muted
+    if ($state -eq '运行中') {
+        $serviceState.BackColor = $colors.Running
+        $serviceState.ForeColor = $colors.RunningText
+    } elseif ($transition) {
+        $serviceState.BackColor = $colors.Waiting
+        $serviceState.ForeColor = $colors.WaitingText
+    } elseif ($state -in @('停止失败', '服务异常退出')) {
+        $serviceState.BackColor = $colors.DangerBackground
+        $serviceState.ForeColor = $colors.Danger
+    }
     $startService.Enabled = $script:configReady -and (-not $script:serviceProcess)
     $stopService.Enabled = ($null -ne $script:serviceProcess) -and (-not $script:exitRequested)
     $applyConfig.Enabled = $script:configReady -and (-not $transition)
@@ -402,16 +620,21 @@ $addFolder.Add_Click({
             $folder = [IO.Path]::GetFullPath($dialog.SelectedPath)
             if ($folder -notin $directoryList.Items) {
                 [void]$directoryList.Items.Add($folder)
+                Update-DirectoryList
             }
         }
     } finally {
         $dialog.Dispose()
     }
 })
+$directoryList.Add_SelectedIndexChanged({
+    $removeFolder.Enabled = $directoryList.SelectedItems.Count -gt 0
+})
 $removeFolder.Add_Click({
     foreach ($item in @($directoryList.SelectedItems)) {
         $directoryList.Items.Remove($item)
     }
+    Update-DirectoryList
 })
 $openConfig.Add_Click({
     $dialog = [Windows.Forms.OpenFileDialog]::new()
@@ -497,9 +720,22 @@ try {
     $configField.Text = $script:configFile
     $hostField.Text = '127.0.0.1'
     $portField.Value = 8080
+    Update-DirectoryList
     Show-Problem $_.Exception.Message
 }
 Set-State '已停止'
+if ($env:CROSSNOTE_MANAGER_START -eq '1' -and $script:configReady) {
+    $form.Add_Shown({
+        try {
+            if (-not [IO.File]::Exists($script:configFile)) {
+                throw '请先保存配置文件，再用 --start 启动服务。'
+            }
+            Start-WebService
+        } catch {
+            Show-Problem $_.Exception.Message
+        }
+    })
+}
 $poll.Start()
 try {
     [Windows.Forms.Application]::Run($form)
@@ -508,5 +744,9 @@ try {
     $trayIcon.Dispose()
     $trayMenu.Dispose()
     $poll.Dispose()
+    $configTooltip.Dispose()
     $form.Dispose()
+    $headerImage.Dispose()
+    if ($loadedIcon) { $loadedIcon.Dispose() }
+    foreach ($font in $fontList) { $font.Dispose() }
 }

@@ -65,6 +65,7 @@ function buildWindowsLauncher(staging) {
   const result = spawnSync(compiler, [
     '/nologo', '/utf8output', '/codepage:65001', '/target:winexe', '/platform:x64', '/optimize+',
     '/reference:System.Windows.Forms.dll',
+    `/win32icon:${path.join(staging, 'windows', 'CrossnoteDocs.ico')}`,
     `/out:${path.join(staging, 'CrossnoteDocs.exe')}`,
     path.join(staging, 'windows', 'Launcher.cs'),
   ], { encoding: 'utf8', shell: false, windowsHide: true });
