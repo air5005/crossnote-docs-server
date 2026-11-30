@@ -166,14 +166,23 @@ async function build() {
     });
 
     for (const name of await readdir(staging)) {
-      await rename(path.join(staging, name), path.join(output, name));
+      const source = path.join(staging, name);
+      const destination = path.join(output, name);
+      try {
+        await rename(source, destination);
+      } catch (error) {
+        // Windows can temporarily deny a directory rename while its freshly
+        // copied files are open for scanning. The reserved destination is empty.
+        if (!windows || !['EPERM', 'EBUSY'].includes(error.code)) throw error;
+        await cp(source, destination, { recursive: true, verbatimSymlinks: true, force: false, errorOnExist: true });
+      }
     }
   } catch (error) {
     // mkdir above reserves a new directory. Never remove an existing output.
-    await rm(output, { recursive: true, force: true });
+    await rm(output, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
     throw error;
   } finally {
-    if (staging) await rm(staging, { recursive: true, force: true });
+    if (staging) await rm(staging, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
   }
 
   console.log(output);
