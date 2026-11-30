@@ -42,7 +42,15 @@
             <h1 id="document-name" class="document-name" tabindex="-1"></h1>
           </div>
           <span id="document-format" class="document-format"></span>
-          <span id="document-hint" class="document-hint" title="Edit Markdown → Open in Preview Editor">右键 → 编辑 Markdown → 在预览中编辑</span>
+          <div id="markdown-tools" class="markdown-tools" role="group" aria-label="Markdown 编辑与预览" hidden>
+            <span id="markdown-state" class="markdown-state" role="status"></span>
+            <div class="markdown-modes" role="group" aria-label="显示模式" title="F2 切换编辑和预览">
+              <button id="markdown-preview" type="button" aria-pressed="true">预览 <kbd aria-hidden="true">F2</kbd></button>
+              <button id="markdown-edit" type="button" aria-pressed="false" aria-keyshortcuts="F2">编辑 <kbd aria-hidden="true">F2</kbd></button>
+            </div>
+            <button id="markdown-save" class="markdown-save" type="button" aria-keyshortcuts="Control+S Meta+S" title="保存到原文件（Ctrl+S / ⌘S）" hidden>保存</button>
+            <button id="markdown-revert" class="markdown-revert" type="button" title="放弃本次修改，重新读取原文件" hidden>撤销修改</button>
+          </div>
         </section>
         <div id="view" class="view"></div>
         <section id="empty-view" class="empty-view">
@@ -63,6 +71,9 @@
               <dl class="shortcut-list">
                 <div><dt><kbd>Ctrl</kbd> <kbd>P</kbd> / <kbd>⌘</kbd> <kbd>P</kbd></dt><dd>查找文件</dd></div>
                 <div><dt><kbd>Alt</kbd> <kbd>W</kbd></dt><dd>关闭当前标签</dd></div>
+                <div><dt><kbd>F2</kbd></dt><dd>切换 Markdown 编辑与预览</dd></div>
+                <div><dt><kbd>Ctrl</kbd> / <kbd>⌘</kbd> + <kbd>S</kbd></dt><dd>保存 Markdown</dd></div>
+                <div><dt><kbd>Ctrl</kbd> / <kbd>⌘</kbd> + <kbd>Enter</kbd></dt><dd>保存并预览</dd></div>
                 <div><dt><kbd>←</kbd> <kbd>→</kbd></dt><dd>在标签栏中切换文件</dd></div>
                 <div><dt><kbd>Esc</kbd></dt><dd>关闭查找窗口</dd></div>
               </dl>

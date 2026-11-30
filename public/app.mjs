@@ -1,3 +1,5 @@
+import { createMarkdownEditor } from './markdown-editor.mjs';
+
 const tree = document.querySelector('#file-tree');
 const treeMessage = document.querySelector('#tree-message');
 const sourceFilter = document.querySelector('#source-filter');
@@ -10,7 +12,12 @@ const documentBar = document.querySelector('#document-bar');
 const documentName = document.querySelector('#document-name');
 const documentLocation = document.querySelector('#document-location');
 const documentFormat = document.querySelector('#document-format');
-const documentHint = document.querySelector('#document-hint');
+const markdownTools = document.querySelector('#markdown-tools');
+const markdownState = document.querySelector('#markdown-state');
+const editButton = document.querySelector('#markdown-edit');
+const previewButton = document.querySelector('#markdown-preview');
+const saveButton = document.querySelector('#markdown-save');
+const revertButton = document.querySelector('#markdown-revert');
 const emptyView = document.querySelector('#empty-view');
 const recentList = document.querySelector('#recent-documents');
 const recentEmpty = document.querySelector('#recent-empty');
@@ -488,7 +495,35 @@ async function revealCurrentFile(expandHost = true) {
 
 function setViewStatus(view, message, kind = '') {
   view.status = { message, kind };
-  if (current === view) setStatus(message, kind);
+  if (current === view) {
+    const error = view.sourceEditor?.error;
+    setStatus(error || message, error ? 'error' : kind);
+  }
+}
+
+function updateMarkdownTools(view) {
+  const editor = view?.sourceEditor;
+  if (editor) {
+    view.tab.dataset.dirty = String(editor.dirty);
+    view.label.setAttribute('aria-description', editor.dirty ? '有未保存的修改' : '');
+  }
+  if (view !== current) return;
+  markdownTools.hidden = !editor;
+  if (!editor) return;
+  editButton.setAttribute('aria-pressed', String(editor.editing));
+  previewButton.setAttribute('aria-pressed', String(!editor.editing));
+  const toggleTo = editor.editing ? previewButton : editButton;
+  const selected = editor.editing ? editButton : previewButton;
+  toggleTo.setAttribute('aria-keyshortcuts', 'F2');
+  selected.removeAttribute('aria-keyshortcuts');
+  editButton.disabled = previewButton.disabled = Boolean(editor.busy);
+  saveButton.hidden = !editor.editing && !editor.dirty;
+  saveButton.disabled = !editor.dirty || Boolean(editor.busy);
+  revertButton.hidden = !editor.dirty;
+  revertButton.disabled = Boolean(editor.busy);
+  markdownState.dataset.dirty = String(editor.dirty);
+  markdownState.textContent = editor.busy || (editor.dirty ? '未保存' : editor.saved ? '已保存' : '');
+  setStatus(editor.error || view.status.message, editor.error ? 'error' : view.status.kind);
 }
 
 function selectView(view, focus = false) {
@@ -502,6 +537,7 @@ function selectView(view, focus = false) {
   current = view;
   tabList.hidden = !view;
   documentBar.hidden = !view;
+  updateMarkdownTools(view);
   emptyView.hidden = !!view;
   for (const row of tree.querySelectorAll('.tree-row[aria-current]')) row.removeAttribute('aria-current');
   void revealCurrentFile();
@@ -523,16 +559,20 @@ function selectView(view, focus = false) {
   const location = documentDirectory(entry);
   documentLocation.textContent = location;
   documentLocation.title = location;
-  documentFormat.textContent = formats[entry.type];
-  documentHint.hidden = entry.type !== 'markdown' || entry.remote;
-  setStatus(view.status.message, view.status.kind);
+  documentFormat.textContent = entry.remote ? formats[entry.type] + ' · 只读' : formats[entry.type];
+  setViewStatus(view, view.status.message, view.status.kind);
   if (focus) view.label.focus({ preventScroll: true });
   view.label.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   flushPreviewUpdate(view);
 }
 
 function closeView(view) {
-  if (hasUnsavedPreviewEdits(view) && !window.confirm('这个文件有未保存的编辑。关闭标签并放弃修改？')) return;
+  if (view.sourceEditor?.saving) {
+    setViewStatus(view, '正在写入文件，请在保存完成后关闭标签。');
+    return;
+  }
+  if ((view.sourceEditor?.dirty || hasUnsavedPreviewEdits(view)) &&
+      !window.confirm('这个文件有未保存的编辑。关闭标签并放弃修改？')) return;
   const ordered = [...openViews.values()];
   const index = ordered.indexOf(view);
   const next = ordered[index + 1] ?? ordered[index - 1];
@@ -602,6 +642,16 @@ function connectRemoteMarkdown(view) {
   });
 }
 
+function connectMarkdownEditorFrame(view) {
+  const doc = view.frame.contentDocument;
+  if (!doc || view.editorDocument === doc) return;
+  view.editorDocument = doc;
+  doc.addEventListener('keydown', event => handleMarkdownShortcut(event, view), true);
+  doc.addEventListener('contextmenu', event => {
+    if (view.sourceEditor.dirty) event.stopImmediatePropagation();
+  }, true);
+}
+
 export function openDocument(entry, fragment = '') {
   if (!Object.hasOwn(formats, entry.type)) return;
   const key = documentKey(entry);
@@ -632,6 +682,24 @@ export function openDocument(entry, fragment = '') {
     status: { message: '正在打开…', kind: '' },
   };
 
+  if (entry.type === 'markdown' && !entry.remote) {
+    view.sourceEditor = createMarkdownEditor({
+      pane, frame, name: entry.name, active: () => current === view && !view.request.signal.aborted,
+      request: async (payload) => {
+        const init = { signal: view.request.signal, cache: 'no-store' };
+        if (payload) Object.assign(init, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+        });
+        return (await checkResponse(await fetch(urlFor('/api/markdown', view.entry), init))).json();
+      },
+      onChange: () => { updateMarkdownTools(view); flushPreviewUpdate(view); },
+      onSaved: (text) => {
+        if (view.pendingHtml?.markdown?.replace(/\r\n?/g, '\n') !== text) view.pendingHtml = undefined;
+        void postMarkdown(view, 'refreshPreview');
+      },
+    });
+  }
+
   if (entry.type === 'docx') {
     frame.setAttribute('sandbox', 'allow-scripts');
     frame.src = '/docx.html';
@@ -642,6 +710,7 @@ export function openDocument(entry, fragment = '') {
     frame.addEventListener('load', () => {
       if (entry.type !== 'markdown' || !view.markdownReady) setViewStatus(view, '');
       if (entry.remote && entry.type === 'markdown') connectRemoteMarkdown(view);
+      if (view.sourceEditor) connectMarkdownEditorFrame(view);
     });
   }
 
@@ -713,7 +782,8 @@ function hasUnsavedPreviewEdits(view) {
 }
 
 function flushPreviewUpdate(view) {
-  if (current !== view || !view.markdownReady || !view.pendingHtml) return;
+  const update = view.sourceEditor?.previewUpdate ?? view.pendingHtml;
+  if (current !== view || !view.markdownReady || view.sourceEditor?.editing || !update || view.displayedPreview === update) return;
   const document = view.frame.contentDocument;
   if (document?.querySelector('.markdown-editor')) {
     // Replacing the preview HTML would remove the editor's mount point.
@@ -725,8 +795,7 @@ function flushPreviewUpdate(view) {
   }
   view.editorObserver?.disconnect();
   view.editorObserver = undefined;
-  const update = view.pendingHtml;
-  view.pendingHtml = undefined;
+  view.displayedPreview = update;
   view.renderedMarkdown = update.markdown;
   view.frame.contentWindow.postMessage(update, location.origin);
 }
@@ -825,15 +894,57 @@ window.addEventListener('message', (event) => {
   }
   if (view.entry.type !== 'markdown' || view.entry.remote) return;
   if (command === 'webviewFinishLoading') {
+    connectMarkdownEditorFrame(view);
     if (!view.absolutePath && typeof args?.[0]?.uri === 'string') view.absolutePath = args[0].uri;
     view.markdownReady = true;
-    if (view.pendingHtml) flushPreviewUpdate(view);
+    view.displayedPreview = undefined;
+    if (view.sourceEditor?.previewUpdate || view.pendingHtml) flushPreviewUpdate(view);
     else if (eventsConnected) void postMarkdown(view, 'refreshPreview');
   } else if (command === 'updateMarkdown' && typeof args?.[1] === 'string') {
+    if (view.sourceEditor?.dirty) {
+      setViewStatus(view, '请先保存或撤销源码编辑中的修改。', 'error');
+      return;
+    }
     setViewStatus(view, '正在保存…');
     void postMarkdown(view, command, args[1]);
   } else if (current === view && command === 'clickTagA' && typeof args?.[0]?.href === 'string') {
     try { localLink(view, args[0].href); } catch { setViewStatus(view, '无法打开此链接。', 'error'); }
+  }
+});
+
+function editSource(view) {
+  if (view.frame.contentDocument?.querySelector('.markdown-editor')) {
+    setViewStatus(view, '请先保存或关闭预览中的编辑框，再切换到源码编辑。');
+    return;
+  }
+  void view.sourceEditor.edit();
+}
+
+function handleMarkdownShortcut(event, view) {
+  if (!view?.sourceEditor || view !== current || document.querySelector('#file-search').open ||
+      event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey) return;
+  const modified = event.ctrlKey || event.metaKey;
+  const toggle = event.key === 'F2' && !modified;
+  const save = modified && (event.key.toLowerCase() === 's' || event.key === 'Enter');
+  if (!toggle && !save) return;
+  if (view.frame.contentDocument?.querySelector('.markdown-editor')) return;
+  event.preventDefault();
+  event.stopPropagation();
+  if (event.repeat) return;
+  if (save) void view.sourceEditor.save(event.key === 'Enter');
+  else if (view.sourceEditor.editing) void view.sourceEditor.preview();
+  else editSource(view);
+}
+
+editButton.addEventListener('click', () => { if (current?.sourceEditor) editSource(current); });
+previewButton.addEventListener('click', () => { void current?.sourceEditor?.preview(); });
+saveButton.addEventListener('click', () => { void current?.sourceEditor?.save(); });
+revertButton.addEventListener('click', () => { void current?.sourceEditor?.revert(); });
+window.addEventListener('keydown', event => handleMarkdownShortcut(event, current), true);
+window.addEventListener('beforeunload', event => {
+  if ([...openViews.values()].some(view => view.sourceEditor?.dirty || view.sourceEditor?.saving || hasUnsavedPreviewEdits(view))) {
+    event.preventDefault();
+    event.returnValue = '';
   }
 });
 

@@ -71,13 +71,29 @@ try {
   });
   assert.equal(preview.status, 200);
   assert.match(await preview.text(), /crossnote-data/);
+  const markdown = address('/api/markdown?' + new URLSearchParams({ path: note.path }));
+  const source = await fetch(markdown, { signal: AbortSignal.timeout(10_000) });
+  assert.equal(source.status, 200);
+  const { revision } = await source.json();
+  assert.match(revision, /^[0-9a-f]{64}$/);
+  const draftText = '## Portable draft\n\n**Not yet saved**';
+  const draft = await fetch(markdown, {
+    method: 'POST',
+    headers: { Origin: markdown.origin, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ command: 'previewDraft', text: draftText }),
+    signal: AbortSignal.timeout(15_000),
+  });
+  assert.equal(draft.status, 200, 'Packaged Crossnote must render an unsaved draft');
+  assert.match((await draft.json()).html, /<strong>Not yet saved<\/strong>/);
+  const afterPreview = await fetch(markdown, { signal: AbortSignal.timeout(10_000) });
+  assert.equal((await afterPreview.json()).revision, revision, 'Preview must leave the example file intact');
   const vendor = await fetch(address('/vendor/docx-preview.js'), { signal: AbortSignal.timeout(10_000) });
   assert.equal(vendor.status, 200);
   await vendor.body.cancel();
   const excel = await fetch(address('/vendor/exceljs.js'), { signal: AbortSignal.timeout(10_000) });
   assert.equal(excel.status, 200);
   await excel.body.cancel();
-  console.log('Bundled Node, Crossnote Markdown preview, example tree, and Word/Excel runtime assets passed.');
+  console.log('Bundled Node, saved and draft Markdown previews, example tree, and Word/Excel assets passed.');
 } finally {
   service.stdin.end();
   try {

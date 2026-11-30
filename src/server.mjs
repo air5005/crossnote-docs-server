@@ -7,11 +7,13 @@ import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import { createSearchIndex, docxType, HttpError, jsonlPreviewRange, listDirectory, pdfType, resolveDocument, searchLimit, sendFile } from './files.mjs';
 import { remoteMounts, serveRemoteDocument } from './remote-documents.mjs';
+import { maxSourceBytes, readMarkdownSource, saveMarkdownSource, withMarkdownFile } from './markdown-source.mjs';
 
 const publicFiles = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
   ['/index.html', ['index.html', 'text/html; charset=utf-8']],
   ['/app.mjs', ['app.mjs', 'text/javascript; charset=utf-8']],
+  ['/markdown-editor.mjs', ['markdown-editor.mjs', 'text/javascript; charset=utf-8']],
   ['/search.mjs', ['search.mjs', 'text/javascript; charset=utf-8']],
   ['/styles.css', ['styles.css', 'text/css; charset=utf-8']],
   ['/docx.html', ['docx.html', 'text/html; charset=utf-8']],
@@ -76,7 +78,8 @@ async function readJSON(request) {
   let size = 0;
   for await (const chunk of request) {
     size += chunk.length;
-    if (size > 8 * 1024 * 1024) throw new HttpError(413, 'Markdown 文件过大');
+    // A JSON escape can use six bytes for a single source character.
+    if (size > maxSourceBytes * 6 + 1024) throw new HttpError(413, 'Markdown 文件过大');
     chunks.push(chunk);
   }
   try {
@@ -262,10 +265,29 @@ export function createDocumentServer({ root, roots = [root], configPath, upstrea
         });
         return;
       }
-      if (request.method === 'POST' && pathname === '/api/markdown') {
+      if ((get || request.method === 'POST') && pathname === '/api/markdown') {
         if (!directory) throw new HttpError(404, '文档目录不存在');
         const file = await getFile(directory, relativePath, 'markdown');
+        response.setHeader('Cache-Control', 'no-store');
+        if (get) {
+          respondJSON(response, 200, await withMarkdownFile(file, () => readMarkdownSource(file)));
+          return;
+        }
         const input = await readJSON(request);
+        if (typeof input?.text === 'string' && Buffer.byteLength(input.text) > maxSourceBytes) {
+          throw new HttpError(413, 'Markdown 文件超过 8 MiB 编辑上限');
+        }
+        if (input?.command === 'saveSource' && typeof input.text === 'string') {
+          const saved = await withMarkdownFile(file, () => saveMarkdownSource(file, input.text, input.revision));
+          respondJSON(response, 200, saved);
+          return;
+        }
+        if (input?.command === 'previewDraft' && typeof input.text === 'string') {
+          await proxy(request, response, upstream, '/api/draft-preview', {
+            body: JSON.stringify({ file: file.absolutePath, text: input.text }),
+          });
+          return;
+        }
         let args;
         if (input?.command === 'refreshPreview') args = [file.absolutePath];
         if (input?.command === 'updateMarkdown' && typeof input.text === 'string') args = [file.absolutePath, input.text];
@@ -273,7 +295,9 @@ export function createDocumentServer({ root, roots = [root], configPath, upstrea
         const body = JSON.stringify({
           command: input.command, args, file: file.absolutePath,
         });
-        await proxy(request, response, upstream, '/api/command', { body });
+        const forward = () => proxy(request, response, upstream, '/api/command', { body });
+        if (input.command === 'updateMarkdown') await withMarkdownFile(file, forward);
+        else await forward();
         return;
       }
       if (get && (pathname === '/api/events' || pathname.startsWith('/assets/'))) {

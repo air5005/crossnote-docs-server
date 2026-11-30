@@ -37,13 +37,40 @@ const serialized = replaceLine(original,
     '  }',
     '}, this.pollIntervalMs);',
   ]);
-const patched = replaceLine(serialized, /^([ \t]*)void renderFile\(change\.absolutePath\);\r?$/gm, [
+const watched = replaceLine(serialized, /^([ \t]*)void renderFile\(change\.absolutePath\);\r?$/gm, [
   '// A file without a preview does not need a Markdown engine in the cache.',
   'if (sse.clientCount === 0) return;',
   'const notebook = notebookForFile(change.absolutePath);',
   'if (notebook && Object.hasOwn(notebook.getNoteMarkdownEngines(), notebook.resolveNoteRelativePath(change.absolutePath))) {',
   '  void renderFile(change.absolutePath);',
   '}',
+]);
+
+// The bundled CLI exposes native rendering only for saved files. A fresh engine
+// keeps the draft's code chunks and headings out of the saved preview's cache.
+const commandRoute = 'if (request.method === "POST" && urlPath === "/api/command") {';
+const patched = replaceLine(watched, /^([ \t]*)if \(request\.method === "POST" && urlPath === "\/api\/command"\) \{\r?$/gm, [
+  'if (request.method === "POST" && urlPath === "/api/draft-preview") {',
+  '  const { file, text } = await readJSONBody(request);',
+  '  const absolute = typeof file === "string" && assertFileWithinRoots(file);',
+  '  if (!absolute || !isMarkdownFile(absolute) || typeof text !== "string") {',
+  '    sendJSON(response, 400, { error: "invalid draft" });',
+  '    return;',
+  '  }',
+  '  const engine = new MarkdownEngine({ filePath: absolute, notebook: notebookForFile(absolute) });',
+  '  // parseMD reads from disk for an empty input string; a blank line renders an empty document.',
+  '  const output = await engine.parseMD(text || "\\n", {',
+  '    isForPreview: true, useRelativeFilePath: false, hideFrontMatter: false,',
+  '    triggeredBySave: false, runAllCodeChunks: false, vscodePreviewPanel: dummyPanel,',
+  '  });',
+  '  sendJSON(response, 200, {',
+  '    command: "updateHtml", markdown: text, html: output.html, tocHTML: output.tocHTML,',
+  '    totalLineCount: text.split("\\n").length, sourceUri: absolute, sourceScheme: "file",',
+  '    id: output.yamlConfig.id || "", class: output.yamlConfig.class || "", jsAndCssFiles: output.JSAndCssFiles,',
+  '  });',
+  '  return;',
+  '}',
+  commandRoute,
 ]);
 
 if (patched !== original) {
@@ -56,4 +83,4 @@ if (patched !== original) {
   }
 }
 
-console.log(`Crossnote ${version} 大目录监听补丁已就绪。`);
+console.log(`Crossnote ${version} 目录监听与草稿预览补丁已就绪。`);
