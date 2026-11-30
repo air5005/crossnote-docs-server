@@ -1,6 +1,6 @@
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
-import { realpath } from 'node:fs/promises';
+import { readdir, realpath } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
@@ -73,7 +73,17 @@ async function main() {
     ['/vendor/jszip.js', require.resolve('jszip/dist/jszip.min.js')],
     ['/vendor/docx-preview.js', path.join(path.dirname(require.resolve('docx-preview')), 'docx-preview.js')],
     ['/vendor/exceljs.js', require.resolve('exceljs/dist/exceljs.min.js')],
+    ['/vendor/pdf.mjs', require.resolve('pdfjs-dist/build/pdf.min.mjs')],
+    ['/vendor/pdf.worker.mjs', require.resolve('pdfjs-dist/build/pdf.worker.min.mjs')],
   ]);
+  const pdfAssets = path.dirname(require.resolve('pdfjs-dist/package.json'));
+  for (const directory of ['cmaps', 'standard_fonts', 'iccs', 'wasm']) {
+    for (const name of await readdir(path.join(pdfAssets, directory))) {
+      if (!/\.(?:bcmap|pfb|ttf|icc|wasm|js)$/.test(name)) continue;
+      const mime = name.endsWith('.wasm') ? 'application/wasm' : name.endsWith('.js') ? 'text/javascript' : 'application/octet-stream';
+      vendors.set('/vendor/pdfjs/' + directory + '/' + name, [path.join(pdfAssets, directory, name), mime]);
+    }
+  }
   let child;
   let server;
   let remoteRegistry;

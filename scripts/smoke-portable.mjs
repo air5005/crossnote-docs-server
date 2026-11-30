@@ -41,7 +41,7 @@ service.stderr.on('data', (part) => { stderr = (stderr + part).slice(-6000); });
 service.stdin.on('error', () => {});
 const exited = once(service, 'close');
 const output = createInterface({ input: service.stdout });
-const timeout = setTimeout(() => service.kill(), 45_000);
+const timeout = setTimeout(() => service.kill(), 90_000);
 
 try {
   const ready = (async () => {
@@ -93,7 +93,24 @@ try {
   const excel = await fetch(address('/vendor/exceljs.js'), { signal: AbortSignal.timeout(10_000) });
   assert.equal(excel.status, 200);
   await excel.body.cancel();
-  console.log('Bundled Node, saved and draft Markdown previews, example tree, and Word/Excel assets passed.');
+  const pdfWorker = await fetch(address('/vendor/pdf.worker.mjs'), { signal: AbortSignal.timeout(10_000) });
+  assert.equal(pdfWorker.status, 200);
+  await pdfWorker.body.cancel();
+  const pdf = await readFile(new URL('./fixtures/two-pages.pdf', import.meta.url));
+  const mark = { type: 'watermark', pages: '2', text: '内部资料', position: 'center', fontSize: 24, angle: 35, opacity: 0.35 };
+  const marked = await fetch(address('/api/pdf/edit?command=apply'), {
+    method: 'POST', body: pdf, headers: {
+      Origin: url, 'Content-Type': 'application/pdf', 'X-Pdf-Operation': encodeURIComponent(JSON.stringify(mark)),
+    }, signal: AbortSignal.timeout(30_000),
+  });
+  assert.equal(marked.status, 200, 'Packaged PDF editor must apply a Chinese watermark');
+  const inspected = await fetch(address('/api/pdf/edit?command=inspect'), {
+    method: 'POST', body: await marked.arrayBuffer(), headers: { Origin: url, 'Content-Type': 'application/pdf' },
+    signal: AbortSignal.timeout(15_000),
+  });
+  assert.equal(inspected.status, 200);
+  assert.deepEqual(await inspected.json(), { pageCount: 2, watermarkPages: [2] });
+  console.log('Bundled Node, Markdown previews, PDF watermark round trip, and Word/Excel assets passed.');
 } finally {
   service.stdin.end();
   try {

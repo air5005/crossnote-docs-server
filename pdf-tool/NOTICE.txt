@@ -1,0 +1,15 @@
+Crossnote PDF helper
+
+The PDF parser, writer, and page operations use pdfcpu, licensed under
+Apache License 2.0. The individual notices for pdfcpu, its Go dependencies,
+and the Go runtime are included in licenses/.
+
+fonts/CrossnoteSans.ttf is a modified Regular (weight 400) instance of
+Noto Sans SC from Google Fonts. Source:
+https://github.com/google/fonts/tree/main/ofl/notosanssc
+Original variable font SHA-256:
+a3041811a78c361b1de50f953c805e0244951c21c5bd412f7232ef0d899af0da
+The static font keeps the source Unicode character set, omits hinting and
+unused layout features, and is renamed Crossnote Sans. Code points sharing
+an outline use distinct composite glyph IDs for accurate PDF text extraction. Distributed under
+the SIL Open Font License 1.1; see licenses/NotoSansSC-OFL.txt.

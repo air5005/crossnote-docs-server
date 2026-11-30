@@ -12,6 +12,7 @@ const documentBar = document.querySelector('#document-bar');
 const documentName = document.querySelector('#document-name');
 const documentLocation = document.querySelector('#document-location');
 const documentFormat = document.querySelector('#document-format');
+const pdfEditButton = document.querySelector('#pdf-edit');
 const markdownTools = document.querySelector('#markdown-tools');
 const markdownState = document.querySelector('#markdown-state');
 const editButton = document.querySelector('#markdown-edit');
@@ -537,6 +538,7 @@ function selectView(view, focus = false) {
   current = view;
   tabList.hidden = !view;
   documentBar.hidden = !view;
+  updatePdfTools(view);
   updateMarkdownTools(view);
   emptyView.hidden = !!view;
   for (const row of tree.querySelectorAll('.tree-row[aria-current]')) row.removeAttribute('aria-current');
@@ -571,7 +573,7 @@ function closeView(view) {
     setViewStatus(view, '正在写入文件，请在保存完成后关闭标签。');
     return;
   }
-  if ((view.sourceEditor?.dirty || hasUnsavedPreviewEdits(view)) &&
+  if ((view.sourceEditor?.dirty || hasUnsavedPreviewEdits(view) || hasPdfChanges(view)) &&
       !window.confirm('这个文件有未保存的编辑。关闭标签并放弃修改？')) return;
   const ordered = [...openViews.values()];
   const index = ordered.indexOf(view);
@@ -580,6 +582,7 @@ function closeView(view) {
   view.request.abort();
   view.sourceEditor?.dispose();
   view.editorObserver?.disconnect();
+  if (view.pdfFrame) viewsByWindow.delete(view.pdfFrame.contentWindow);
   viewsByWindow.delete(view.frame.contentWindow);
   openViews.delete(documentKey(view.entry));
   view.tab.remove();
@@ -587,6 +590,40 @@ function closeView(view) {
   if (current === view) selectView(next, true);
   else if (restoreFocus) current?.label.focus({ preventScroll: true });
 }
+
+function hasPdfChanges(view) {
+  return view.pdfFrame?.contentDocument?.documentElement?.dataset.pdfDirty === 'true' || view.pdfDirty;
+}
+
+function updatePdfTools(view) {
+  pdfEditButton.hidden = view?.entry.type !== 'pdf' || Boolean(view.pdfFrame);
+}
+
+function togglePdfEditor(view) {
+  if (!view || view.entry.type !== 'pdf') return;
+  if (view.pdfFrame) {
+    view.pdfFrame.contentWindow.postMessage({ type: 'pdf-editor-request-close' }, location.origin);
+    return;
+  }
+  const editor = document.createElement('iframe');
+  editor.className = 'document-frame';
+  editor.title = '编辑 PDF · ' + view.entry.name;
+  editor.src = urlFor('/pdf-editor.html', view.entry) + new URL(view.frame.src).hash;
+  view.pdfFrame = editor;
+  view.frame.hidden = true;
+  view.pane.append(editor);
+  viewsByWindow.set(editor.contentWindow, view);
+  updatePdfTools(view);
+  editor.focus({ preventScroll: true });
+}
+
+pdfEditButton.addEventListener('click', () => togglePdfEditor(current));
+window.addEventListener('keydown', event => {
+  if (current?.entry.type !== 'pdf' || event.key !== 'F2' || event.ctrlKey || event.altKey || event.metaKey ||
+      event.shiftKey || event.isComposing || event.defaultPrevented || document.querySelector('#file-search').open) return;
+  event.preventDefault();
+  if (!event.repeat) togglePdfEditor(current);
+}, true);
 
 function createTab(entry, id) {
   const tab = document.createElement('div');
@@ -887,6 +924,24 @@ window.addEventListener('message', (event) => {
     return;
   }
   if (event.origin !== location.origin) return;
+  if (view.pdfFrame?.contentWindow === event.source) {
+    if (event.data.type === 'pdf-editor-state') {
+      view.pdfDirty = event.data.dirty === true;
+      view.tab.dataset.dirty = String(view.pdfDirty);
+    } else if (event.data.type === 'pdf-editor-close') {
+      viewsByWindow.delete(event.source);
+      view.pdfFrame.remove();
+      view.pdfFrame = undefined;
+      view.pdfDirty = false;
+      view.tab.dataset.dirty = 'false';
+      view.frame.hidden = false;
+      if (current === view) {
+        updatePdfTools(view);
+        pdfEditButton.focus({ preventScroll: true });
+      }
+    }
+    return;
+  }
   const { command, args } = event.data;
   if (current === view && command === '__serverAppShortcut') {
     if (args?.[0] === 'open-file-picker') document.dispatchEvent(new CustomEvent('document-search-request'));
@@ -943,7 +998,7 @@ saveButton.addEventListener('click', () => { void current?.sourceEditor?.save();
 revertButton.addEventListener('click', () => { void current?.sourceEditor?.revert(); });
 window.addEventListener('keydown', event => handleMarkdownShortcut(event, current), true);
 window.addEventListener('beforeunload', event => {
-  if ([...openViews.values()].some(view => view.sourceEditor?.dirty || view.sourceEditor?.saving || hasUnsavedPreviewEdits(view))) {
+  if ([...openViews.values()].some(view => view.sourceEditor?.dirty || view.sourceEditor?.saving || hasUnsavedPreviewEdits(view) || hasPdfChanges(view))) {
     event.preventDefault();
     event.returnValue = '';
   }

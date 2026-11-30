@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { createSearchIndex, docxType, HttpError, jsonlPreviewRange, listDirectory, pdfType, resolveDocument, searchLimit, sendFile } from './files.mjs';
 import { remoteMounts, serveRemoteDocument } from './remote-documents.mjs';
 import { maxSourceBytes, readMarkdownSource, saveMarkdownSource, withMarkdownFile } from './markdown-source.mjs';
+import { createPdfEditHandler } from './pdf-edit.mjs';
 
 const publicFiles = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
@@ -19,6 +20,9 @@ const publicFiles = new Map([
   ['/docx.html', ['docx.html', 'text/html; charset=utf-8']],
   ['/docx.js', ['docx.js', 'text/javascript; charset=utf-8']],
   ['/docx-outline.js', ['docx-outline.js', 'text/javascript; charset=utf-8']],
+  ['/pdf-editor.html', ['pdf-editor.html', 'text/html; charset=utf-8']],
+  ['/pdf-editor.mjs', ['pdf-editor.mjs', 'text/javascript; charset=utf-8']],
+  ['/pdf-editor.css', ['pdf-editor.css', 'text/css; charset=utf-8']],
   ['/xlsx.html', ['xlsx.html', 'text/html; charset=utf-8']],
   ['/xlsx.mjs', ['xlsx.mjs', 'text/javascript; charset=utf-8']],
   ['/xlsx-worker.js', ['xlsx-worker.js', 'text/javascript; charset=utf-8']],
@@ -181,6 +185,7 @@ export function createDocumentServer({ root, roots = [root], configPath, upstrea
     throw new Error('至少需要一个绝对文档目录');
   }
   const mounts = createMounts(roots);
+  const editPdf = createPdfEditHandler();
   const byId = new Map(mounts.flatMap((mount) => [[mount.info.id, mount], [mount.info.key, mount]]));
   async function getFile(directory, relativePath, expectedType) {
     const file = await resolveDocument(directory, relativePath);
@@ -208,6 +213,12 @@ export function createDocumentServer({ root, roots = [root], configPath, upstrea
       const read = get || request.method === 'HEAD';
       const controller = new AbortController();
       response.once('close', () => controller.abort());
+      if (pathname === '/api/pdf/edit') {
+        if (request.method !== 'POST') throw new HttpError(405, 'PDF 操作需要 POST 请求');
+        // Edits transform supplied bytes and never receive a local or remote write path.
+        await editPdf(request, response, url.searchParams.get('command'), controller.signal);
+        return;
+      }
       const remote = remoteMounts(remoteRegistry, controller.signal);
       const allMounts = [...mounts, ...remote];
       const mount = rootId === null ? mounts[0] : byId.get(rootId) ?? remote.find(({ info }) => info.id === rootId);
@@ -339,7 +350,7 @@ export function createDocumentServer({ root, roots = [root], configPath, upstrea
       const publicFile = publicFiles.get(pathname);
       if (read && (vendor || publicFile)) {
         const [absolutePath, contentType] = vendor
-          ? [vendor, 'text/javascript; charset=utf-8']
+          ? (Array.isArray(vendor) ? vendor : [vendor, 'text/javascript; charset=utf-8'])
           : [fileURLToPath(new URL(`../public/${publicFile[0]}`, import.meta.url)), publicFile[1]];
         const extra = {};
         if (pathname === '/docx.html') extra['Content-Security-Policy'] = docxPolicy;

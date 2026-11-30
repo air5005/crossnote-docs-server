@@ -11,6 +11,7 @@
     "start": "node src/index.mjs",
     "test": "node --test",
     "build:remote-node": "node scripts/build-remote-node.mjs",
+    "build:pdf-tool": "node scripts/build-pdf-tool.mjs",
     "package:portable": "node scripts/package-portable.mjs"
   },
   "dependencies": {
@@ -19,6 +20,7 @@
     "exceljs": "4.4.0",
     "jszip": "3.10.1",
     "markdown-it": "15.0.3",
+    "pdfjs-dist": "5.6.205",
     "ssh2": "1.17.0",
     "yaml": "2.9.1"
   }

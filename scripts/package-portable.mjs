@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { buildRemoteNodes } from './build-remote-node.mjs';
+import { buildPdfTools } from './build-pdf-tool.mjs';
 
 const project = await realpath(fileURLToPath(new URL('..', import.meta.url)));
 const usage = '用法：node scripts/package-portable.mjs [--out 目录] [--node-license 文件]';
@@ -95,7 +96,7 @@ async function build() {
   const manifest = JSON.parse(await readFile(manifestFile, 'utf8'));
   const dependencies = path.join(project, 'node_modules');
   const requireFromProject = createRequire(manifestFile);
-  for (const specifier of ['crossnote/cli', 'docx-preview', 'exceljs/dist/exceljs.min.js', 'jszip/dist/jszip.min.js', 'markdown-it', 'ssh2', 'yaml']) {
+  for (const specifier of ['crossnote/cli', 'docx-preview', 'exceljs/dist/exceljs.min.js', 'jszip/dist/jszip.min.js', 'markdown-it', 'pdfjs-dist/build/pdf.min.mjs', 'pdfjs-dist/build/pdf.worker.min.mjs', 'ssh2', 'yaml']) {
     let resolved;
     try {
       resolved = await realpath(requireFromProject.resolve(specifier));
@@ -142,6 +143,7 @@ async function build() {
         filter: (source) => path.basename(source) !== '.git',
       });
     }
+    await buildPdfTools(path.join(runtime, 'pdf-tool'));
     if (windows) {
       buildWindowsLauncher(staging);
       await buildRemoteNodes(path.join(runtime, 'remote-node'));

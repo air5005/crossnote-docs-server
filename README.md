@@ -16,7 +16,7 @@
 | 文件类型 | 浏览器中的操作与限制 |
 | --- | --- |
 | Markdown（`.md`、`.markdown`、`.mdx`） | 本地文件使用 Crossnote，支持 Mermaid、标题目录、相对路径图片和编辑保存。远端文件支持只读 Markdown、表格、标题链接和位图附件，Mermaid 以代码块显示。 |
-| PDF（`.pdf`） | 在页面内使用浏览器的 PDF 查看器阅读。 |
+| PDF（`.pdf`） | 使用浏览器自带的查看器阅读，或在同一标签页编辑副本。支持中文文字水印、移除可识别水印、添加文字、旋转和删除页面。 |
 | Word（`.docx`） | 可切换「适应宽度」和「原始大小」，按标题级别在目录中跳转。字体、复杂表格和分页可能与桌面 Word 有差异。旧版 `.doc` 可先转换为 DOCX 或 PDF。 |
 | Excel（`.xlsx`） | 只读查看工作表和单元格，支持切换工作表、按行和列翻页。文件大小上限为 16 MiB。旧版 `.xls` 可先另存为 XLSX。 |
 | JSON（`.json`） | 可切换格式化、原文和自动换行。单文件预览上限为 16 MiB。 |
@@ -90,6 +90,8 @@ npm install --omit=dev
 ```
 
 更新源码时，如果沿用已有的 `node_modules`，请在工程根目录运行 `node scripts/patch-crossnote.mjs`，再重启文档服务，使 Crossnote 加载草稿预览支持。
+
+从 Git 源码运行 PDF 编辑器时，安装依赖后执行 `npm run build:pdf-tool`，以 Go 1.26 或更高版本构建本机 PDF 处理组件。便携包和 Lite 包已包含对应组件，远端节点仅需提供文件读取服务。
 
 Windows PowerShell 若限制执行 `npm.ps1`，可用 `npm.cmd install --omit=dev`。安装完成后，Windows Lite 用户可双击 `CrossnoteDocs.exe`，源码用户可双击 `windows/start.cmd`。两者都能使用上面的 Windows 管理界面。源码也支持用 `windows\start.cmd "C:\path\config.yaml"` 打开指定配置。
 
@@ -170,6 +172,16 @@ npm.cmd run build:remote-node
 
 ## 浏览和编辑文档
 
+### 编辑 PDF 副本
+
+1. 打开本地或远端 PDF，点击文档标题右侧的「编辑 PDF」。焦点在文档库工具栏时，也可以按 `F2`。阅读模式保留浏览器自带的搜索和打印功能。
+2. 选择文字水印、移除水印、添加文字、旋转或删除页面。页码从 1 开始，可选择当前页、全部或输入范围，例如 `1,3-5`。中文水印可以设置位置、字号、角度和透明度，半透明文字也可显示在扫描件上。「添加文字」支持居中、四角定位，也可在预览页上点选落点。
+3. 点「应用并预览」检查结果。可以继续编辑或撤销上一步。点击「另存副本」，输入文件名并下载 PDF。服务端不会覆盖挂载目录里的本地或远端原件。
+
+编辑支持 64 MiB 以内的 PDF 和输出副本。移除功能按页识别本工具添加的水印和标准 PDF 水印批注。普通印章、添加的正文文字和扫描图片中的水印有不同的文件结构。扫描图已经合成的水印无法无损移除；第一版的文字编辑是在所选位置新增文字。
+
+### 文件与标签
+
 - **找文件。** 在左侧「文件」下选择「全部」「本地」或「远端」筛选目录树。浏览器会记住选择，切换来源时可继续阅读已打开的文档。顶部「查找文件」按文件名或相对路径搜索本地目录和在线的远端节点，结果会标出来源。磁盘上新增、移动或改名后，可以点文件列表上的「刷新」更新目录和本地搜索索引。
 - **切换标签。** 文件在顶部标签里打开。切换标签时，文件树会展开父目录并高亮当前文件。长列表会尽量把当前文件滚到侧栏中间。首页的最近打开记录保存在当前浏览器，可点选重开。
 - **调整侧栏。** 拖动文件树和阅读区之间的分隔线，或聚焦分隔线后按左右方向键。侧栏宽度保存在当前浏览器。小屏幕可点顶部「目录」展开侧栏。
@@ -214,7 +226,7 @@ npm.cmd run build:remote-node
 
 ## 构建与发布
 
-维护者可在对应平台用 Node.js 22 或更高版本执行 `npm install --omit=dev`，再用 `npm run package:portable` 生成 `dist/` 下的当前平台便携目录。Windows 需系统的 .NET Framework C# 编译器构建启动器，以及 Go 1.25 或更高版本交叉编译四种远程节点程序。如果 Node.js 安装目录缺少发行包的 `LICENSE`，用 `npm run package:portable -- --node-license <对应版本的 LICENSE 路径>` 指定。macOS 本地打包生成当前架构的目录，发布工作流负责把两种架构合为一个通用包。
+维护者可在对应平台安装 Node.js 22 或更高版本和 Go 1.26 或更高版本，执行 `npm install --omit=dev`，再用 `npm run package:portable` 生成含 PDF 编辑组件的当前平台便携目录。Windows 还使用系统 .NET Framework C# 编译器构建启动器，并交叉编译四种远端节点程序。如果 Node.js 安装目录缺少发行包的 `LICENSE`，用 `npm run package:portable -- --node-license <对应版本的 LICENSE 路径>` 指定。macOS 本地打包生成当前架构的目录，发布工作流负责把两种架构合为一个通用包。
 
 `npm test` 检查文件树、预览、SSH 节点和配置迁移，并在 Windows 上测试 DPAPI 密码保存与重连。Go 节点测试可在 `remote-node/` 下运行 `go test ./...`。推送打包相关改动到 `main` 后，Actions 会构建并提供测试用产物。发布正式下载包时按以下步骤操作。
 
@@ -228,3 +240,4 @@ npm.cmd run build:remote-node
 
 - [Crossnote](https://github.com/shd101wyy/crossnote) 提供 Markdown 预览、Mermaid 渲染和编辑。
 - [docx-preview](https://github.com/VolodymyrBaydalka/docxjs) 提供浏览器内 DOCX 预览。
+- PDF 编辑视图使用 [Mozilla PDF.js](https://github.com/mozilla/pdf.js) 渲染页面，管理端通过 [pdfcpu](https://github.com/pdfcpu/pdfcpu) 处理 PDF 副本。
