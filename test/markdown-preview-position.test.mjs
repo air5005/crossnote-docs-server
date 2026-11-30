@@ -67,3 +67,15 @@ test('holds the requested location through the native first-render scroll animat
   assert.equal(bridge.atRestoredPosition(), true);
   bridge.dispose();
 });
+
+test('scrolling away gives the reader control of subsequent layout changes', () => {
+  const { frame, scrolling, reflow } = layout();
+  const bridge = createPreviewPosition(frame);
+  bridge.restore({ line: 20, viewportFraction: 0.5 }, 41);
+  frame.contentDocument.defaultView.dispatchEvent(new Event('wheel'));
+  scrolling.scrollTop = 400;
+  reflow();
+  assert.equal(scrolling.scrollTop, 400);
+  assert.equal(bridge.atRestoredPosition(), false);
+  bridge.dispose();
+});
