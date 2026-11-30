@@ -20,9 +20,8 @@ if (windows) {
   const peOffset = launcher.readUInt32LE(0x3c);
   assert.equal(launcher.readUInt32LE(peOffset), 0x4550, 'Windows launcher must be a PE executable');
   assert.equal(launcher.readUInt16LE(peOffset + 92), 2, 'Launcher must use the Windows GUI subsystem');
-  for (const file of ['windows/remote-manager.ps1', 'windows/config-cli.mjs', 'windows/ssh-terminal.ps1',
-    'windows/SshTerminalView.cs', 'windows/webview2/Microsoft.Web.WebView2.Core.dll',
-    'windows/webview2/Microsoft.Web.WebView2.WinForms.dll', 'windows/webview2/x64/WebView2Loader.dll',
+  for (const file of ['windows/remote-manager.ps1', 'windows/config-cli.mjs',
+    'public/ssh-terminal.html', 'public/ssh-terminal.mjs', 'public/ssh-authorize.html', 'public/ssh-authorize.mjs',
     'config.example.yaml', 'README.md']) {
     assert.ok((await stat(path.join(root, file))).size > 0, `Windows package is missing ${file}`);
   }
@@ -66,6 +65,12 @@ try {
     assert.ok(remote?.remote, 'Packaged Windows manager must load remote mounts from its YAML');
     assert.equal(remote.host, '192.0.2.1');
     assert.equal(remote.online, false);
+    const catalog = await (await fetch(address('/api/ssh-terminals'))).json();
+    assert.equal(catalog.nodes.length, 1);
+    assert.equal(catalog.nodes[0].name, 'Smoke node');
+    const frame = await fetch(new URL('/?node=' + catalog.nodes[0].id, catalog.origin));
+    assert.equal(frame.status, 200);
+    await frame.body.cancel();
   }
   const note = entries.find((entry) => entry.type === 'markdown');
   assert.ok(note, 'Packaged examples include a Markdown file');

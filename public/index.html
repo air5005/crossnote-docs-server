@@ -17,6 +17,7 @@
         <span>查找文件</span>
         <kbd aria-hidden="true">Ctrl+P</kbd>
       </button>
+      <button id="open-terminals" class="terminal-trigger" type="button" hidden>SSH 终端</button>
       <p id="status" class="status" role="status" aria-live="polite"></p>
     </header>
     <div class="workspace">
@@ -35,7 +36,7 @@
       </aside>
       <div id="sidebar-splitter" class="sidebar-splitter" role="separator" aria-label="调整文件目录宽度" aria-controls="folders" aria-orientation="vertical" aria-valuemin="180" aria-valuemax="620" aria-valuenow="286" tabindex="0"></div>
       <main id="reader" class="reader" aria-label="文档查看器">
-        <div id="document-tabs" class="document-tabs" role="tablist" aria-label="打开的文件" hidden></div>
+        <div id="document-tabs" class="document-tabs" role="tablist" aria-label="打开的标签" hidden></div>
         <section id="document-bar" class="document-bar" aria-label="当前文档" hidden>
           <div class="document-heading">
             <p id="document-location" class="document-location"></p>
@@ -83,6 +84,13 @@
         </section>
       </main>
     </div>
+    <dialog id="terminal-picker" class="file-search" aria-labelledby="terminal-picker-title">
+      <div class="search-heading">
+        <h2 id="terminal-picker-title">选择 SSH 节点</h2>
+        <button id="close-terminals" class="toolbar-button" type="button" aria-label="关闭节点选择">×</button>
+      </div>
+      <ul id="terminal-options" class="file-list"></ul>
+    </dialog>
     <dialog id="file-search" class="file-search" aria-labelledby="file-search-title">
       <div class="search-heading">
         <h2 id="file-search-title">查找文件</h2>

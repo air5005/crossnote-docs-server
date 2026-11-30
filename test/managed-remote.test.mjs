@@ -58,9 +58,24 @@ test('serves a remote-only Windows library and accepts management only on the pr
       { event: 'remote-result', requestId: 'fixture-list', ok: true, result: [] });
     const missing = await send({ action: 'directories', id: 'missing', source: { directories: [] }, requestId: 'fixture-dirs' });
     assert.equal(missing.code, 'REMOTE_NOT_FOUND');
-    const terminal = await send({ action: 'terminal', id: 'missing', requestId: 'fixture-terminal' });
-    assert.equal(terminal.code, 'REMOTE_NOT_FOUND');
-    for (const route of ['/api/remote/terminal', '/ws', '/ssh-terminal.html']) {
+    const catalog = await (await fetch(new URL('/api/ssh-terminals', url))).json();
+    assert.deepEqual(catalog, { origin: null, nodes: [] });
+    const library = await send({ action: 'open-library', requestId: 'fixture-library' });
+    assert.equal(library.ok, true);
+    const launch = new URL(library.result);
+    assert.equal(launch.hostname, '127.0.0.1');
+    assert.notEqual(launch.origin, url);
+    assert.equal(launch.pathname, '/authorize');
+    assert.match(launch.hash, /^#[\w-]{43}$/);
+    const authorize = () => fetch(launch.origin + '/authorize', {
+      method: 'POST', headers: { Origin: launch.origin, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ticket: launch.hash.slice(1) }),
+    });
+    const grant = await (await authorize()).json();
+    assert.equal(new URL(grant.documentUrl).origin, url);
+    assert.ok(grant.session);
+    assert.ok(!(await authorize()).ok);
+    for (const route of ['/api/remote/terminal', '/ws', '/authorize', '/ssh-terminal.html']) {
       assert.equal((await fetch(new URL(route, url))).status, 404);
     }
     const secret = '测试口令-仅通过本机管道';

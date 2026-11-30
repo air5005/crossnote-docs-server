@@ -14,10 +14,10 @@ $script:serviceConfigFile = $null
 $script:exitRequested = $null
 $script:restartPending = $false
 $script:serviceUrl = $null
+$script:libraryRequest = $null
 $script:configReady = $false
 $script:logReaders = @{}
 $script:logTasks = @{}
-. ([scriptblock]::Create([IO.File]::ReadAllText((Join-Path $project 'windows\ssh-terminal.ps1'))))
 . ([scriptblock]::Create([IO.File]::ReadAllText((Join-Path $project 'windows\remote-manager.ps1'))))
 
 $colors = @{
@@ -397,6 +397,25 @@ function Show-Problem([string]$message) {
     [void][Windows.Forms.MessageBox]::Show($form, $message, $form.Text, 'OK', 'Error')
 }
 
+function Open-DocumentLibrary([string]$address) {
+    if (-not $script:serviceUrl) { return }
+    $target = $script:serviceUrl
+    $uri = $null
+    if ([Uri]::TryCreate($address, [UriKind]::Absolute, [ref]$uri) -and $uri.IsLoopback -and
+        $uri.Scheme -eq 'http' -and -not $uri.UserInfo -and -not $uri.Query -and
+        $uri.AbsolutePath -ceq '/authorize' -and $uri.Fragment -cmatch '^#[A-Za-z0-9_-]{43}$') {
+        $target = $uri.AbsoluteUri
+    }
+    try {
+        $start = [Diagnostics.ProcessStartInfo]::new($target)
+        $start.UseShellExecute = $true
+        $browserProcess = [Diagnostics.Process]::Start($start)
+        if ($browserProcess) { $browserProcess.Dispose() }
+    } catch {
+        Show-Problem '无法打开默认浏览器。请用浏览器访问运行日志中的文档库地址。'
+    }
+}
+
 function New-NodeProcess([string]$scriptFile, [string]$arguments) {
     $nodePath = Join-Path $project 'runtime\node.exe'
     if (-not [IO.File]::Exists($nodePath)) {
@@ -509,7 +528,7 @@ function Set-State([string]$state) {
     $startService.Enabled = $script:configReady -and (-not $script:serviceProcess)
     $stopService.Enabled = ($null -ne $script:serviceProcess) -and (-not $script:exitRequested)
     $applyConfig.Enabled = $script:configReady -and (-not $transition)
-    $openBrowser.Enabled = [bool]$script:serviceUrl -and (-not $transition)
+    $openBrowser.Enabled = [bool]$script:serviceUrl -and (-not $transition) -and (-not $script:libraryRequest)
     Update-RemoteAvailability
 }
 
@@ -523,6 +542,7 @@ function Start-WebService {
         throw
     }
     $script:serviceProcess = $process
+    $script:libraryRequest = $null
     $script:serviceConfigFile = $script:configFile
     $script:serviceUrl = $null
     $script:logReaders['out'] = $process.StandardOutput
@@ -590,6 +610,14 @@ function Read-ServiceLog([string]$name) {
             $info = ConvertFrom-Json -InputObject $line -ErrorAction SilentlyContinue
         }
         if ($info.event -eq 'remote-result') {
+            if ($script:libraryRequest -and $info.requestId -ceq $script:libraryRequest.Id) {
+                $script:libraryRequest = $null
+                if (-not $script:exitRequested) {
+                    Set-State $serviceState.Text
+                    Open-DocumentLibrary $info.result
+                }
+                continue
+            }
             Receive-RemoteResult $info
             continue
         }
@@ -617,6 +645,13 @@ $poll.Add_Tick({
     }
     Read-ServiceLog 'out'
     Read-ServiceLog 'err'
+    if ($script:libraryRequest -and [DateTime]::UtcNow -ge $script:libraryRequest.Deadline) {
+        $script:libraryRequest = $null
+        if (-not $script:exitRequested -and -not $process.HasExited) {
+            Set-State $serviceState.Text
+            Open-DocumentLibrary $null
+        }
+    }
     if (-not $process.HasExited) {
         if ($script:exitRequested -and ([DateTime]::UtcNow - $script:exitRequested).TotalSeconds -ge 4) {
             Stop-ProcessTree $process
@@ -745,15 +780,20 @@ $applyConfig.Add_Click({
     }
 })
 $openBrowser.Add_Click({
-    if ($script:serviceUrl) {
-        $info = [Diagnostics.ProcessStartInfo]::new($script:serviceUrl)
-        $info.UseShellExecute = $true
-        try {
-            $browserProcess = [Diagnostics.Process]::Start($info)
-            if ($browserProcess) { $browserProcess.Dispose() }
-        } catch {
-            Show-Problem $_.Exception.Message
-        }
+    if (-not $script:serviceUrl -or $script:libraryRequest) { return }
+    $id = [Guid]::NewGuid().ToString('N')
+    $script:libraryRequest = @{ Id = $id; Deadline = [DateTime]::UtcNow.AddSeconds(5) }
+    $openBrowser.Enabled = $false
+    try {
+        $request = @{ requestId = $id; action = 'open-library' } | ConvertTo-Json -Compress
+        $bytes = $utf8.GetBytes($request + [char]10)
+        $pipe = $script:serviceProcess.StandardInput.BaseStream
+        $pipe.Write($bytes, 0, $bytes.Length)
+        $pipe.Flush()
+    } catch {
+        $script:libraryRequest = $null
+        Set-State $serviceState.Text
+        Open-DocumentLibrary $null
     }
 })
 function Restore-ManagerWindow {

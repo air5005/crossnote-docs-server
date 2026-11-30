@@ -5,6 +5,7 @@
   background: #101b1a;
 }
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 body { margin: 0; height: 100vh; display: flex; flex-direction: column; }
 header {
   display: flex;
@@ -49,3 +50,14 @@ button:focus-visible { outline: 2px solid #9ae6c6; outline-offset: 2px; }
 button:disabled { opacity: .45; cursor: default; }
 #console { flex: 1; min-height: 0; min-width: 0; padding: 8px 8px 4px 12px; overflow: hidden; }
 #notice { margin: 0; padding: 5px 12px; color: #f3dba8; background: #26362e; }
+#login { display: grid; flex: 1; min-height: 0; overflow: auto; padding: 18px; }
+#credentials { width: min(100%, 320px); margin: auto; }
+#credentials h1 { margin: 0 0 6px; font-size: 21px; }
+#account { margin: 0 0 18px; color: #adc3bb; overflow-wrap: anywhere; }
+#credentials label { display: block; margin-bottom: 5px; }
+#password { display: block; width: 100%; padding: 8px 10px; border: 1px solid #577369; border-radius: 5px; background: #172823; color: inherit; font: inherit; }
+#password:focus { outline: 2px solid #9ae6c6; }
+#login-message { color: #f3dba8; }
+#connect { margin-top: 14px; padding: 6px 22px; color: #102820; background: #9ae6c6; }
+#connect:hover { background: #b4efd7; }
+.authorize { justify-content: center; align-items: center; padding: 24px; text-align: center; }

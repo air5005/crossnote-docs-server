@@ -20,6 +20,9 @@ button:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--focus)
 .brand { font-size: .96rem; font-weight: 650; white-space: nowrap; }
 .search-trigger { display: flex; align-items: center; gap: 9px; width: clamp(150px, 23vw, 300px); margin-left: 10px; padding: 0 10px; height: 33px; border: 1px solid #47665d; border-radius: 6px; background: #1d3932; color: #f1f8f3; text-align: left; font-size: .83rem; white-space: nowrap; }
 .search-trigger:hover { background: #284840; }
+.terminal-trigger { border: 1px solid #47665d; border-radius: 6px; padding: 0 10px; height: 33px; background: #1d3932; color: #f1f8f3; font-size: .81rem; white-space: nowrap; }
+.terminal-trigger:hover { background: #284840; }
+.terminal-trigger:focus-visible { outline-color: #9fdac8; }
 .search-trigger:focus-visible { outline-color: #9fdac8; }
 .search-trigger kbd { margin-left: auto; padding: 2px 5px; border: 1px solid #567168; border-radius: 4px; font-size: .69rem; color: #d9e9e0; }
 .search-icon { position: relative; display: inline-block; flex: 0 0 12px; width: 12px; height: 12px; border: 1.5px solid currentColor; border-radius: 50%; margin: -2px 3px 0 0; }
@@ -48,6 +51,13 @@ button:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--focus)
 .tree-row:hover { background: #e6efe9; }
 .tree-root { font-weight: 700; }
 .tree-host { color: var(--primary); background: #e7f0ea; }
+.host-heading { display: flex; align-items: center; gap: 3px; }
+.host-heading .tree-host { flex: 1; min-width: 0; }
+.host-terminal { flex: none; border: 1px solid #bfcec5; background: transparent; color: var(--primary); border-radius: 5px; padding: 4px 7px; font-size: .73rem; }
+.host-terminal:hover { background: #dfebe3; }
+.terminal-option .file-name { font-weight: 600; }
+.terminal-endpoint { color: var(--muted); font: .77rem ui-monospace, Consolas, monospace; overflow-wrap: anywhere; }
+.tree-icon[data-type="terminal"] { background: #163a32; color: #d5f5e7; font-family: ui-monospace, Consolas, monospace; }
 .tree-host:hover { background: #dae9df; }
 .tree-host .file-name { font-family: ui-monospace, Consolas, monospace; font-weight: 650; }
 .tree-source { flex: none; padding: 2px 6px; border-radius: 4px; font-size: .69rem; font-weight: 500; color: #53616a; background: #e5eaed; }
@@ -171,6 +181,7 @@ button:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--focus)
   .topbar .toolbar-button:hover { background: #26463d; }
   .brand-mark { width: 24px; height: 24px; border-radius: 6px; }
   .brand { font-size: .84rem; }
+  .terminal-trigger { padding: 0 6px; font-size: .75rem; }
   .search-trigger { width: auto; margin-left: 0; padding: 0 7px; gap: 5px; font-size: .75rem; }
   .search-trigger kbd { display: none; }
   .document-tab { max-width: 170px; }
@@ -184,4 +195,9 @@ button:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--focus)
   .document-heading { flex-basis: 70%; }
   .markdown-tools { max-width: 100%; }
   .shortcut-list { grid-template-columns: 1fr; }
+}
+@media (max-width: 400px) {
+  .topbar { gap: 6px; padding-inline: 8px; }
+  .brand-mark { display: none; }
+  .terminal-option { flex-wrap: wrap; }
 }

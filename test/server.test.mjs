@@ -23,6 +23,22 @@ function getWithHost(url, host) {
   });
 }
 
+test('publishes only node labels on loopback and keeps SSH off the shared library interface', async t => {
+  const label = { id: 'example', host: '192.0.2.1', port: 22, name: 'Workstation', online: false };
+  const registry = { list: () => [{ ...label, username: 'reader', hasSavedPassword: true, roots: ['/docs'] }] };
+  const origin = 'http://127.0.0.1:40001';
+  const server = createDocumentServer({ roots: [], remoteRegistry: registry, vendors: new Map(),
+    getTerminalService: () => ({ origin }) });
+  const local = await listen(server, '0.0.0.0', '127.0.0.1');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const get = base => fetch(new URL('/api/ssh-terminals', base));
+  assert.deepEqual(await (await get(local)).json(), { origin, nodes: [label] });
+  const lan = Object.values(os.networkInterfaces()).flat().find(ip => !ip.internal && ip.family === 'IPv4');
+  if (lan) {
+    assert.deepEqual(await (await get(httpOrigin(lan.address, server.address().port))).json(), { origin: null, nodes: [] });
+  }
+});
+
 test('serves mixed documents and bridges the native Crossnote preview and editor', async (t) => {
   const temp = await mkdtemp(path.join(os.tmpdir(), 'crossnote-docs-'));
   t.after(() => rm(temp, { recursive: true, force: true }));

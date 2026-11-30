@@ -607,6 +607,8 @@ export async function createRemoteRegistry({
   let profiles = parseProfiles(storedRows ?? []);
   const sessions = new Map();
   const connections = new Set();
+  const terminals = new Map();
+  const loginAttempts = new Set();
   const shutdown = new AbortController();
   let queue = Promise.resolve();
   let closing;
@@ -669,6 +671,21 @@ export async function createRemoteRegistry({
     return passwordCodec.unprotect(selected.passwordEncrypted, selected);
   }
 
+  function disconnectTerminals(id) {
+    for (const controller of terminals.get(id) ?? []) controller.abort();
+  }
+
+  function reserveLogin(id) {
+    const now = Date.now();
+    for (const item of loginAttempts) if (item.until <= now) loginAttempts.delete(item);
+    if (loginAttempts.size >= 30 || [...loginAttempts].filter(item => item.id === id).length >= 5) {
+      throw remoteError('SSH_LOGIN_LIMIT', 'SSH 登录尝试过多，请一分钟后再试', 429);
+    }
+    const attempt = { id, until: now + 60_000 };
+    loginAttempts.add(attempt);
+    return attempt;
+  }
+
   return {
     list() {
       return [...profiles.values()].map(({ passwordEncrypted, ...profile }) => ({
@@ -690,38 +707,68 @@ export async function createRemoteRegistry({
       })));
     },
 
-    // Bind the manager's single-use ticket to this specific authenticated connection.
-    terminalTarget(id) {
-      const { name } = known(id);
-      const session = sessions.get(id);
-      const offline = () => remoteError('REMOTE_OFFLINE', '请先连接远程节点', 503);
-      if (!session || session.ended) throw offline();
-      return {
-        name,
-        async shell(cols, rows, signal) {
-          signal.throwIfAborted();
-          if (sessions.get(id) !== session || session.ended) throw offline();
-          if (session.shells >= 8) throw remoteError('REMOTE_BUSY', '此节点的终端数已达上限', 503);
-          session.shells++;
-          const opening = sshCall((done) => session.client.shell({ term: 'xterm-256color', cols, rows }, done),
-            'SSH_SHELL_FAILED', 'SSH 服务拒绝打开交互终端');
-          // A pending SSH channel-open cannot be canceled. Keep its slot until the
-          // server replies, then dispose of it if the WebView has already closed.
-          const channel = opening.then((stream) => {
-            stream.on('error', () => {});
-            stream.once('close', () => { session.shells--; });
-            if (signal.aborted || session.ended || sessions.get(id) !== session) {
-              stream.destroy();
-              throw offline();
-            }
-            return stream;
-          }, (error) => {
-            session.shells--;
-            throw error;
-          });
-          return abortable(channel, signal);
-        },
-      };
+    terminalInfo(id) {
+      const { name, host, port, username } = known(id);
+      return { name, host, port, username };
+    },
+
+    async openTerminal(id, { trusted, password, cols, rows, signal: socketSignal }) {
+      const profile = known(id);
+      const shared = trusted && !password && isOnline(id) ? sessions.get(id) : undefined;
+      if (!shared && !password && !(trusted && profile.passwordEncrypted)) {
+        throw remoteError('SSH_PASSWORD_REQUIRED', '请输入此节点的 SSH 密码', 401);
+      }
+      const active = terminals.get(id) ?? new Set();
+      if (active.size >= 8 || shared?.shells >= 8) throw remoteError('REMOTE_BUSY', '此节点的终端数已达上限', 503);
+      const controller = new AbortController();
+      const signal = AbortSignal.any([controller.signal, socketSignal, shutdown.signal]);
+      signal.throwIfAborted();
+      terminals.set(id, active);
+      active.add(controller);
+      let standalone;
+      let stream;
+      function release() {
+        signal.removeEventListener('abort', release);
+        active.delete(controller);
+        if (!active.size && terminals.get(id) === active) terminals.delete(id);
+        stream?.destroy();
+        if (standalone) void stopSession(standalone);
+      }
+      signal.addEventListener('abort', release, { once: true });
+      try {
+        if (!shared) {
+          const attempt = reserveLogin(id);
+          // An ordinary browser must prove possession of this account's password,
+          // even when the manager already has an authenticated connection.
+          const secret = password ? passwordBuffer(password) : await connectionPassword(undefined, profile);
+          try {
+            signal.throwIfAborted();
+            standalone = createConnection(id);
+            await abortable(connectSSH(standalone, profile, secret, profile.fingerprint), signal);
+            loginAttempts.delete(attempt);
+          } finally { secret.fill(0); }
+        }
+        signal.throwIfAborted();
+        const session = shared ?? standalone;
+        session.shells++;
+        const opening = sshCall(done => session.client.shell({ term: 'xterm-256color', cols, rows }, done),
+          'SSH_SHELL_FAILED', 'SSH 服务拒绝打开交互终端').then(channel => {
+          channel.on('error', () => {});
+          channel.once('close', () => { session.shells--; });
+          if (signal.aborted || session.ended) {
+            channel.destroy();
+            throw remoteError('REMOTE_OFFLINE', '远程节点连接已结束', 503);
+          }
+          return channel;
+        }, error => { session.shells--; throw error; });
+        stream = await abortable(opening, signal);
+        signal.throwIfAborted();
+        stream.once('close', release);
+        return { name: profile.name, stream };
+      } catch (error) {
+        release();
+        throw error;
+      }
     },
 
     async deploy(source) {
@@ -761,6 +808,7 @@ export async function createRemoteRegistry({
           if (session.ended) throw remoteError('REMOTE_AGENT_FAILED', '远程节点已退出');
           await saveProfiles(new Map(profiles).set(profile.id, record));
           const previous = sessions.get(profile.id);
+          if (prior) disconnectTerminals(profile.id);
           if (!session.ended) sessions.set(profile.id, session);
           if (previous) await stopSession(previous);
         } catch (error) {
@@ -849,6 +897,7 @@ export async function createRemoteRegistry({
         const next = new Map(profiles);
         next.delete(id);
         await saveProfiles(next);
+        disconnectTerminals(id);
         const session = sessions.get(id);
         sessions.delete(id);
         if (session) await stopSession(session);
@@ -858,6 +907,7 @@ export async function createRemoteRegistry({
     async disconnect(id) {
       return mutate(async () => {
         known(id);
+        disconnectTerminals(id);
         const session = sessions.get(id);
         sessions.delete(id);
         if (session) await stopSession(session);

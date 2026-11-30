@@ -11,12 +11,23 @@
 <body>
   <header>
     <strong id="node-name">SSH 终端</strong>
-    <span id="status" role="status" data-state="connecting">正在连接…</span>
+    <span id="status" role="status">正在打开…</span>
     <div class="actions">
+      <button id="reconnect" type="button" hidden>重新连接</button>
       <button id="copy" type="button" title="复制选中文本（Ctrl+Shift+C）" disabled>复制</button>
       <button id="paste" type="button" title="粘贴到终端（Ctrl+Shift+V）" disabled>粘贴</button>
     </div>
   </header>
+  <section id="login" hidden>
+    <form id="credentials" autocomplete="off">
+      <h1>连接远程终端</h1>
+      <p id="account"></p>
+      <label for="password">SSH 密码</label>
+      <input id="password" type="password" autocomplete="off" required>
+      <p id="login-message" role="status" hidden></p>
+      <button type="submit" id="connect">连接</button>
+    </form>
+  </section>
   <main id="console" aria-label="远程交互式终端"></main>
   <p id="notice" role="status" hidden></p>
   <script src="/xterm.js"></script>

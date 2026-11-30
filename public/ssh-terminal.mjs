@@ -1,19 +1,30 @@
-let ticket = location.hash.slice(1);
-history.replaceState(null, '', location.pathname);
-
 const panel = document.querySelector('#console');
 const status = document.querySelector('#status');
 const name = document.querySelector('#node-name');
 const notice = document.querySelector('#notice');
 const copy = document.querySelector('#copy');
 const paste = document.querySelector('#paste');
+const login = document.querySelector('#login');
+const password = document.querySelector('#password');
+const reconnect = document.querySelector('#reconnect');
 
 function showStatus(state, message) {
   status.dataset.state = state;
   status.textContent = message;
 }
 
-function start() {
+async function start() {
+  if (window === window.top || window.parent !== window.top) {
+    throw new Error('请在文档库的 SSH 终端标签中打开此节点');
+  }
+  const node = new URLSearchParams(location.search).get('node');
+  if (!node) throw new Error('请从文档库选择一个远程节点');
+  const response = await fetch('/target?' + new URLSearchParams({ node }), { cache: 'no-store', credentials: 'omit' });
+  if (!response.ok) throw new Error('找不到此远程节点，请刷新文档库');
+  const target = await response.json();
+  name.textContent = target.name;
+  const host = target.host.includes(':') ? '[' + target.host + ']' : target.host;
+  document.querySelector('#account').textContent = target.username + '@' + host + ':' + target.port;
   const terminal = new window.Terminal({
     fontFamily: 'Consolas, "Microsoft YaHei UI", monospace',
     fontSize: 15,
@@ -32,27 +43,14 @@ function start() {
   terminal.textarea.setAttribute('aria-label', '远程终端输入');
   fit.fit();
 
-  const socket = new WebSocket('ws://' + location.host + '/ws');
-  socket.binaryType = 'arraybuffer';
+  let socket;
   let ready = false;
-  let finished = false;
   let cols;
   let rows;
-  let queuedBytes = 0;
-
-  function finish(state, message) {
-    if (finished) return;
-    finished = true;
-    ready = false;
-    ticket = '';
-    paste.disabled = true;
-    terminal.options.disableStdin = true;
-    showStatus(state, message);
-  }
 
   function setSize() {
     if (cols === terminal.cols && rows === terminal.rows) return;
-    if (!ready || socket.readyState !== WebSocket.OPEN) return;
+    if (!ready || socket?.readyState !== WebSocket.OPEN) return;
     cols = terminal.cols;
     rows = terminal.rows;
     socket.send(JSON.stringify({ type: 'resize', cols, rows }));
@@ -63,43 +61,92 @@ function start() {
   });
   observer.observe(panel);
 
-  socket.addEventListener('open', () => {
-    cols = terminal.cols;
-    rows = terminal.rows;
-    socket.send(JSON.stringify({ type: 'open', ticket, cols, rows }));
-    ticket = '';
-  });
-  socket.addEventListener('message', ({ data }) => {
-    if (finished) return;
-    if (data instanceof ArrayBuffer) {
-      queuedBytes += data.byteLength;
-      if (queuedBytes > 8 * 1024 * 1024) {
-        finish('error', '输出量超过终端处理速度，会话已关闭');
-        socket.close();
+  function askPassword(message = '') {
+    const hint = document.querySelector('#login-message');
+    hint.textContent = message;
+    hint.hidden = !message;
+    password.value = '';
+    login.hidden = false;
+    panel.hidden = true;
+    reconnect.hidden = true;
+    showStatus('auth', '等待 SSH 认证');
+    if (login.clientWidth) password.focus({ preventScroll: true });
+  }
+
+  function connect(credentials) {
+    login.hidden = true;
+    panel.hidden = false;
+    notice.hidden = true;
+    reconnect.hidden = true;
+    terminal.reset();
+    if (panel.clientWidth && panel.clientHeight) fit.fit();
+    const ws = new WebSocket('ws://' + location.host + '/ws');
+    socket = ws;
+    ws.binaryType = 'arraybuffer';
+    let queuedBytes = 0;
+    showStatus('connecting', '正在连接…');
+
+    function end(state, message) {
+      if (socket !== ws) return;
+      credentials = undefined;
+      socket = undefined;
+      ready = false;
+      paste.disabled = true;
+      terminal.options.disableStdin = true;
+      ws.close();
+      if (state === 'auth') return askPassword(message);
+      showStatus(state, message);
+      reconnect.hidden = false;
+    }
+
+    ws.addEventListener('open', () => {
+      cols = terminal.cols;
+      rows = terminal.rows;
+      ws.send(JSON.stringify({ type: 'open', node, ...credentials, cols, rows }));
+      credentials = undefined;
+    });
+    ws.addEventListener('message', ({ data }) => {
+      if (socket !== ws) return;
+      if (data instanceof ArrayBuffer) {
+        queuedBytes += data.byteLength;
+        if (queuedBytes > 8 * 1024 * 1024) return end('error', '输出量超过终端处理速度，会话已关闭');
+        const count = data.byteLength;
+        terminal.write(new Uint8Array(data), () => { queuedBytes -= count; });
         return;
       }
-      const count = data.byteLength;
-      terminal.write(new Uint8Array(data), () => { queuedBytes -= count; });
-      return;
-    }
-    const message = JSON.parse(data);
-    if (message.type === 'ready') {
-      ready = true;
-      name.textContent = message.name;
-      terminal.options.disableStdin = false;
-      paste.disabled = false;
-      setSize();
-      showStatus('ready', '已连接');
-      terminal.focus();
-    } else if (message.type === 'exit' || message.type === 'error') {
-      finish(message.type, message.message || '会话已结束');
-    }
+      const message = JSON.parse(data);
+      if (message.type === 'ready') {
+        ready = true;
+        terminal.options.disableStdin = false;
+        paste.disabled = false;
+        setSize();
+        showStatus('ready', '已连接');
+        if (panel.clientWidth) terminal.focus();
+      } else if (['exit', 'error', 'auth'].includes(message.type)) {
+        end(message.type, message.message || '会话已结束');
+      }
+    });
+    ws.addEventListener('error', () => end('error', '无法连接终端服务'));
+    ws.addEventListener('close', () => end('exit', '连接已关闭'));
+  }
+
+  function openNode() {
+    let session;
+    try { session = sessionStorage.getItem('crossnote.ssh.session'); } catch {}
+    if (session) connect({ session });
+    else askPassword();
+  }
+  reconnect.addEventListener('click', openNode);
+  document.querySelector('#credentials').addEventListener('submit', (event) => {
+    event.preventDefault();
+    if (socket || !password.value) return;
+    const value = password.value;
+    password.value = '';
+    connect({ password: value });
   });
-  socket.addEventListener('error', () => finish('error', '无法连接终端服务'));
-  socket.addEventListener('close', () => finish('exit', '连接已关闭，可从节点列表重新打开'));
 
   terminal.onData((data) => {
-    if (!ready || socket.readyState !== WebSocket.OPEN) return;
+    if (!ready || socket?.readyState !== WebSocket.OPEN) return;
     // Bound UTF-8/JSON frame size on paste, preserving characters at boundaries.
     for (let start = 0; start < data.length;) {
       let end = Math.min(start + 4096, data.length);
@@ -137,18 +184,11 @@ function start() {
   });
   window.addEventListener('pagehide', () => {
     observer.disconnect();
-    socket.close();
+    socket?.close();
+    socket = undefined;
     terminal.dispose();
   }, { once: true });
+  openNode();
 }
 
-if (ticket) {
-  try {
-    start();
-  } catch {
-    ticket = '';
-    showStatus('error', '终端未能加载，请从节点列表重新打开');
-  }
-} else {
-  showStatus('error', '请从管理窗口的节点列表打开终端');
-}
+start().catch(error => showStatus('error', error.message || '终端未能加载，请刷新文档库'));

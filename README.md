@@ -170,11 +170,13 @@ npm.cmd run build:remote-node
 
 在线节点会根据 SSH 账号能看到的远程文件夹补全路径。例如输入 `/home/y` 后，可用方向键和 Enter 选择候选，继续输入 `/` 可查看下一级。离线节点可以用已保存的密码点「浏览目录…」。新建节点先填好 SSH 凭据。首次浏览成功后，继续输入也会出现候选。
 
-### 使用内嵌 SSH 终端
+### 在文档库网页使用 SSH 终端
 
-在 Windows 管理窗口打开「远程节点」，选中状态为「已连接」的节点，点「打开 SSH 终端」。终端在同一个窗口的新标签中打开，复用该节点已验证的 SSH 连接。可以输入命令、使用方向键和 `Ctrl+C`，也可以复制选中文字或粘贴命令。切回节点列表会保留会话，关闭终端标签结束该会话。断开节点会结束该节点的所有终端。
+在运行服务的电脑上打开文档库网页，左侧「文件」选择「远端」，在对应 IP 下点击节点的 SSH 终端入口。终端和文档共用标签栏。可以输入命令、使用方向键、按 `Ctrl+C` 中断程序，以及复制、粘贴。切回文档会保留终端会话，关闭终端标签结束该会话。
 
-命令以配置的 SSH 用户身份运行，权限由远端系统决定。终端入口仅在本机管理窗口提供。Windows 需要 Microsoft Edge WebView2 Evergreen 运行时。[微软运行时下载](https://developer.microsoft.com/microsoft-edge/webview2/)
+从 Windows 管理窗口点「打开文档库」会为打开的浏览器标签授权。已连接的节点可以直接进入终端。文档挂载离线时，可用该节点已保存的密码单独建立终端连接。用书签或直接输入本机文档库地址时，可以在网页终端输入该节点的 SSH 密码登录。节点地址、账户和已确认的主机指纹由配置决定，命令以该 SSH 用户的权限执行。
+
+共享到局域网的文档页面继续提供浏览和搜索。网页终端通过本机回环地址访问，例如 `http://127.0.0.1:13270`，端口以「运行日志」为准。
 
 ## 浏览和编辑文档
 
@@ -249,4 +251,4 @@ npm.cmd run build:remote-node
 - [Crossnote](https://github.com/shd101wyy/crossnote) 提供 Markdown 预览、Mermaid 渲染和编辑。
 - [docx-preview](https://github.com/VolodymyrBaydalka/docxjs) 提供浏览器内 DOCX 预览。
 - PDF 编辑器使用 PDF.js 渲染页面、PDFium 替换正文、Tesseract.js 识别选区，水印与页面操作由 pdfcpu 处理。[PDF.js](https://github.com/mozilla/pdf.js) · [PDFium WebAssembly](https://github.com/embedpdf/embed-pdf-viewer/tree/main/packages/pdfium) · [Tesseract.js](https://github.com/naptha/tesseract.js) · [pdfcpu](https://github.com/pdfcpu/pdfcpu)
-- 内嵌 SSH 终端使用 xterm.js 和 Microsoft WebView2。Windows 目录随附 WebView2 SDK 1.0.3719.77 的 WinForms 组件、加载器和许可。[xterm.js](https://github.com/xtermjs/xterm.js) · [WebView2 SDK](https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.3719.77)
+- 网页 SSH 终端使用 xterm.js 显示终端，ssh2 建立 SSH 连接。[xterm.js](https://github.com/xtermjs/xterm.js) · [ssh2](https://github.com/mscdex/ssh2)

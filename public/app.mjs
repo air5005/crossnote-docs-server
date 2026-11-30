@@ -8,6 +8,9 @@ const status = document.querySelector('#status');
 const folders = document.querySelector('#folders');
 const toggleFolders = document.querySelector('#toggle-folders');
 const tabList = document.querySelector('#document-tabs');
+const terminalTrigger = document.querySelector('#open-terminals');
+const terminalPicker = document.querySelector('#terminal-picker');
+const terminalOptions = document.querySelector('#terminal-options');
 const documentBar = document.querySelector('#document-bar');
 const documentName = document.querySelector('#document-name');
 const documentLocation = document.querySelector('#document-location');
@@ -24,7 +27,7 @@ const recentList = document.querySelector('#recent-documents');
 const recentEmpty = document.querySelector('#recent-empty');
 const viewer = document.querySelector('#view');
 const formats = { markdown: 'Markdown', pdf: 'PDF', docx: 'Word', xlsx: 'Excel', json: 'JSON', jsonl: 'JSONL', xmind: 'XMind' };
-const icons = { directory: '›', markdown: 'MD', pdf: 'PDF', docx: 'W', xlsx: 'XL', json: '{}', jsonl: '{}', xmind: 'XM' };
+const icons = { directory: '›', markdown: 'MD', pdf: 'PDF', docx: 'W', xlsx: 'XL', json: '{}', jsonl: '{}', xmind: 'XM', terminal: '>_' };
 const extensions = new Map([
   ['md', 'markdown'], ['markdown', 'markdown'], ['mdx', 'markdown'],
   ['pdf', 'pdf'], ['docx', 'docx'], ['xlsx', 'xlsx'], ['json', 'json'], ['jsonl', 'jsonl'], ['xmind', 'xmind'],
@@ -43,6 +46,8 @@ let revealRevision = 0;
 let eventsConnected = false;
 let nextTabId = 0;
 let roots = [];
+let terminalOrigin;
+let terminalNodes = [];
 let selectedSource = 'all';
 let rootMetadataLoaded = false;
 let recentPaths = readRecentPaths();
@@ -52,6 +57,7 @@ function documentKey({ root, rootKey, path }) {
 }
 
 function documentDirectory(entry) {
+  if (entry.type === 'terminal') return nodeAddress(entry);
   const folder = entry.path.slice(0, Math.max(0, entry.path.lastIndexOf('/')));
   return [roots.length > 1 || entry.remote ? entry.rootName : '', folder].filter(Boolean).join(' / ') || '根目录';
 }
@@ -317,7 +323,7 @@ function matchesSource(source) {
 }
 
 function setHostOpen(group, open) {
-  group.firstElementChild.setAttribute('aria-expanded', String(open));
+  group.querySelector('.tree-host').setAttribute('aria-expanded', String(open));
   group.lastElementChild.hidden = !open;
   if (open) collapsedHosts.delete(group.dataset.host);
   else collapsedHosts.add(group.dataset.host);
@@ -331,10 +337,102 @@ function createHostGroup(host) {
   button.classList.add('tree-host');
   const mounts = document.createElement('ul');
   mounts.className = 'file-list';
-  group.append(button, mounts);
+  const heading = document.createElement('div');
+  heading.className = 'host-heading';
+  heading.append(button);
+  group.append(heading, mounts);
   setHostOpen(group, !collapsedHosts.has(host));
   button.addEventListener('click', () => setHostOpen(group, mounts.hidden));
   return group;
+}
+
+function nodeAddress(node) {
+  const host = node.host.includes(':') ? '[' + node.host + ']' : node.host;
+  return host + ':' + node.port;
+}
+
+function chooseTerminal(host) {
+  const nodes = host ? terminalNodes.filter(node => node.host === host) : terminalNodes;
+  if (nodes.length === 1) return openTerminal(nodes[0]);
+  if (!nodes.length) return;
+  const choices = nodes.map(node => {
+    const item = document.createElement('li');
+    const button = treeButton(node.name, 'terminal');
+    button.classList.add('terminal-option');
+    button.dataset.node = node.id;
+    const endpoint = document.createElement('span');
+    endpoint.className = 'terminal-endpoint';
+    endpoint.textContent = nodeAddress(node);
+    button.append(endpoint);
+    button.addEventListener('click', () => {
+      terminalPicker.close();
+      const latest = terminalNodes.find(candidate => candidate.id === node.id);
+      if (latest) openTerminal(latest);
+    });
+    item.append(button);
+    return item;
+  });
+  terminalOptions.replaceChildren(...choices);
+  terminalPicker.showModal();
+  terminalOptions.querySelector('button').focus();
+}
+
+terminalTrigger.addEventListener('click', () => chooseTerminal());
+document.querySelector('#close-terminals').addEventListener('click', () => terminalPicker.close());
+
+function showTerminalEntries() {
+  terminalTrigger.hidden = !terminalNodes.length;
+  terminalTrigger.setAttribute('aria-haspopup', terminalNodes.length > 1 ? 'dialog' : 'false');
+  const list = tree.firstElementChild;
+  if (!list?.dataset.loaded) return;
+  const hosts = new Set(terminalNodes.map(node => node.host));
+  const groups = new Map([...list.children].filter(row => row.dataset.host).map(row => [row.dataset.host, row]));
+  for (const [host, group] of groups) {
+    if (hosts.has(host)) continue;
+    group.querySelector('.host-terminal')?.remove();
+    if (!group.lastElementChild.childElementCount) group.remove();
+  }
+  for (const host of hosts) {
+    let group = groups.get(host);
+    if (!group) {
+      group = createHostGroup(host);
+      list.append(group);
+    }
+    if (group.querySelector('.host-terminal')) continue;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'host-terminal';
+    button.textContent = 'SSH 终端';
+    button.setAttribute('aria-label', '打开 ' + host + ' 的 SSH 终端');
+    button.title = button.getAttribute('aria-label');
+    button.addEventListener('click', () => chooseTerminal(host));
+    group.firstElementChild.append(button);
+  }
+  filterRootRows();
+}
+
+async function syncTerminals(signal) {
+  let origin;
+  let nodes = [];
+  try {
+    const response = await fetch('/api/ssh-terminals', { signal, cache: 'no-store' });
+    if (response.ok) {
+      const data = await response.json();
+      if (data.origin) {
+        const endpoint = new URL(data.origin);
+        if (endpoint.origin !== data.origin || endpoint.origin === location.origin || endpoint.protocol !== 'http:' ||
+            !/^(?:127\.\d+\.\d+\.\d+|\[::1\]|localhost)$/.test(endpoint.hostname)) throw new Error('终端地址无效');
+        nodes = data.nodes.filter(node => typeof node.id === 'string' && typeof node.name === 'string' &&
+          typeof node.host === 'string' && Number.isInteger(node.port)).map(({ id, name, host, port }) => ({ id, name, host, port }));
+        origin = endpoint.origin;
+      }
+    }
+  } catch { /* Document browsing works independently of the terminal service. */ }
+  if (signal.aborted || (origin === terminalOrigin && JSON.stringify(nodes) === JSON.stringify(terminalNodes))) return;
+  terminalOrigin = origin;
+  terminalNodes = nodes;
+  if (terminalPicker.open) terminalPicker.close();
+  showTerminalEntries();
 }
 
 function rootRows() {
@@ -404,7 +502,7 @@ async function readTree(directory, container, signal) {
     container.replaceChildren(...rows);
     container.dataset.loaded = 'true';
     if (isRoot) {
-      filterRootRows();
+      showTerminalEntries();
     } else if (!rows.length) {
       directoryMessage(container, '没有可查看的文件。');
     }
@@ -433,6 +531,7 @@ function refreshTree() {
   treeMessage.textContent = '正在读取目录…';
   treeMessage.hidden = false;
   void loadTree(null, rootList, treeRequest.signal);
+  void syncTerminals(treeRequest.signal);
   if (current) void revealCurrentFile(false);
 }
 
@@ -443,7 +542,7 @@ function findTreeItem(container, entry) {
 
 async function revealCurrentFile(expandHost = true) {
   const revision = ++revealRevision;
-  if (!current) {
+  if (!current || current.entry.type === 'terminal') {
     tree.style.removeProperty('--tree-reveal-space');
     return;
   }
@@ -537,7 +636,7 @@ function selectView(view, focus = false) {
   }
   current = view;
   tabList.hidden = !view;
-  documentBar.hidden = !view;
+  documentBar.hidden = !view || view.entry.type === 'terminal';
   updatePdfTools(view);
   updateMarkdownTools(view);
   emptyView.hidden = !!view;
@@ -561,7 +660,7 @@ function selectView(view, focus = false) {
   const location = documentDirectory(entry);
   documentLocation.textContent = location;
   documentLocation.title = location;
-  documentFormat.textContent = entry.remote ? formats[entry.type] + ' · 只读' : formats[entry.type];
+  documentFormat.textContent = entry.type === 'terminal' ? 'SSH' : formats[entry.type] + (entry.remote ? ' · 只读' : '');
   setViewStatus(view, view.status.message, view.status.kind);
   if (focus) view.label.focus({ preventScroll: true });
   view.label.scrollIntoView({ block: 'nearest', inline: 'nearest' });
@@ -584,7 +683,7 @@ function closeView(view) {
   view.editorObserver?.disconnect();
   if (view.pdfFrame) viewsByWindow.delete(view.pdfFrame.contentWindow);
   viewsByWindow.delete(view.frame.contentWindow);
-  openViews.delete(documentKey(view.entry));
+  openViews.delete(view.key);
   view.tab.remove();
   view.pane.remove();
   if (current === view) selectView(next, true);
@@ -692,12 +791,23 @@ function connectMarkdownEditorFrame(view) {
 
 export function openDocument(entry, fragment = '') {
   if (!Object.hasOwn(formats, entry.type)) return;
-  const key = documentKey(entry);
-  const existing = openViews.get(key);
   rememberDocument(entry);
+  openView(documentKey(entry), entry, fragment);
+}
+
+function openTerminal(node) {
+  const src = new URL('/', terminalOrigin);
+  src.searchParams.set('node', node.id);
+  openView('ssh:' + node.id, { ...node, type: 'terminal' }, '', src.href);
+}
+
+function openView(key, entry, fragment, terminalUrl) {
+  const existing = openViews.get(key);
   showFolders(false);
   if (existing) {
+    if (terminalUrl && existing.frame.src !== terminalUrl) existing.frame.src = terminalUrl;
     selectView(existing, true);
+    if (terminalUrl) existing.frame.focus();
     if (fragment) {
       try { existing.frame.contentWindow.location.hash = fragment; } catch {}
     }
@@ -712,9 +822,9 @@ export function openDocument(entry, fragment = '') {
   pane.setAttribute('aria-labelledby', label.id);
   const frame = document.createElement('iframe');
   frame.className = 'document-frame';
-  frame.title = `${formats[entry.type]} · ${entry.name}`;
+  frame.title = `${terminalUrl ? 'SSH 终端' : formats[entry.type]} · ${entry.name}`;
   const view = {
-    entry, frame, pane, tab, label,
+    key, entry, frame, pane, tab, label,
     request: new AbortController(),
     absolutePath: entry.absolutePath,
     status: { message: '正在打开…', kind: '' },
@@ -738,7 +848,13 @@ export function openDocument(entry, fragment = '') {
     });
   }
 
-  if (entry.type === 'docx') {
+  if (terminalUrl) {
+    frame.referrerPolicy = 'no-referrer';
+    frame.allow = 'clipboard-read; clipboard-write';
+    frame.setAttribute('sandbox', 'allow-scripts allow-forms allow-same-origin');
+    frame.src = terminalUrl;
+    view.status.message = '';
+  } else if (entry.type === 'docx') {
     frame.setAttribute('sandbox', 'allow-scripts');
     frame.src = '/docx.html';
   } else {
@@ -758,8 +874,9 @@ export function openDocument(entry, fragment = '') {
   tabList.append(tab);
   viewer.append(pane);
   openViews.set(key, view);
-  viewsByWindow.set(frame.contentWindow, view);
+  if (!terminalUrl) viewsByWindow.set(frame.contentWindow, view);
   selectView(view, true);
+  if (terminalUrl) frame.focus();
 }
 
 tabList.addEventListener('keydown', (event) => {
@@ -1094,6 +1211,7 @@ async function syncRemoteRoots() {
   if (document.hidden || remoteStatusPending) return;
   const request = treeRequest;
   remoteStatusPending = true;
+  const terminals = syncTerminals(request.signal);
   try {
     const response = await checkResponse(await fetch('/api/remote-status', { signal: request.signal }));
     const { roots: remote } = await response.json();
@@ -1103,6 +1221,7 @@ async function syncRemoteRoots() {
   } catch {
     // The existing tree remains available during a transient service restart.
   } finally {
+    await terminals;
     remoteStatusPending = false;
   }
 }

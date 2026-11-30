@@ -9,11 +9,11 @@ import { parseArgs } from 'node:util';
 import { resolveSettings } from './config.mjs';
 import { pdfOcrAssets } from './pdf-ocr-assets.mjs';
 import { launchCrossnote } from './crossnote.mjs';
-import { createDocumentServer, httpOrigin } from './server.mjs';
+import { createDocumentServer, httpOrigin, isLoopback } from './server.mjs';
 
 const require = createRequire(import.meta.url);
 
-async function handleManagerLine(line, remoteRegistry, openTerminal) {
+async function handleManagerLine(line, remoteRegistry, launchLibrary) {
   // This control channel is the private, redirected stdin of the Windows child.
   // Keep its input out of HTTP, arguments, and diagnostic logs.
   if (line.length > 1024 * 1024) return;
@@ -27,11 +27,11 @@ async function handleManagerLine(line, remoteRegistry, openTerminal) {
   if (typeof requestId !== 'string' || !/^[a-zA-Z0-9-]{1,80}$/.test(requestId)) return;
   const reply = { event: 'remote-result', requestId };
   try {
-    if (!remoteRegistry) throw new Error('远端节点配置无法加载，请查看运行日志');
-    if (action === 'deploy') await remoteRegistry.deploy(source);
+    if (action === 'open-library') reply.result = await launchLibrary();
+    else if (!remoteRegistry) throw new Error('远端节点配置无法加载，请查看运行日志');
+    else if (action === 'deploy') await remoteRegistry.deploy(source);
     else if (action === 'directories') await remoteRegistry.setDirectories(id, source?.directories);
     else if (action === 'suggest') reply.result = await remoteRegistry.suggestDirectories(source);
-    else if (action === 'terminal') reply.result = await openTerminal(id);
     else if (action === 'remove') await remoteRegistry.remove(id);
     else if (action === 'disconnect') await remoteRegistry.disconnect(id);
     else if (action !== 'list') throw new Error('未知的远端节点操作');
@@ -94,15 +94,23 @@ async function main() {
   let server;
   let remoteRegistry;
   let terminalService;
+  let documentUrl;
+  let localLibrary = false;
   let control;
   let stopping = false;
-  async function openTerminal(id) {
+  async function getTerminalService() {
+    if (stopping || !localLibrary || !remoteRegistry) throw new Error('本机网页终端尚未就绪');
     terminalService ??= import('./ssh-terminal.mjs')
-      .then(({ createTerminalService }) => createTerminalService({ remoteRegistry }))
+      .then(({ createTerminalService }) => createTerminalService({ remoteRegistry, documentOrigin: documentUrl }))
       .catch(error => { terminalService = undefined; throw error; });
     const service = await terminalService;
     if (stopping) throw new Error('文档服务正在关闭');
-    return service.open(id);
+    return service;
+  }
+  async function launchLibrary() {
+    if (!documentUrl || stopping) throw new Error('文档库尚未就绪');
+    if (!localLibrary || !remoteRegistry) return documentUrl;
+    return (await getTerminalService()).launchLibrary();
   }
   function stop() {
     if (stopping) return;
@@ -132,7 +140,7 @@ async function main() {
       }
       if (!stopping) {
         control = createInterface({ input: process.stdin, crlfDelay: Infinity });
-        control.on('line', (line) => { if (!stopping) void handleManagerLine(line, remoteRegistry, openTerminal); });
+        control.on('line', (line) => { if (!stopping) void handleManagerLine(line, remoteRegistry, launchLibrary); });
       }
     }
     if (stopping) {
@@ -143,7 +151,7 @@ async function main() {
     child = renderer?.child;
     const upstream = await renderer?.ready;
     if (stopping) return;
-    server = createDocumentServer({ roots, configPath, upstream, vendors, remoteRegistry, allowEmpty: managed });
+    server = createDocumentServer({ roots, configPath, upstream, vendors, remoteRegistry, getTerminalService, allowEmpty: managed });
     child?.once('exit', (code, signal) => {
       if (!stopping) {
         console.error(`Crossnote 渲染进程 PID ${child.pid} 意外退出（${signal ?? `退出码 ${code}`}）`);
@@ -157,6 +165,8 @@ async function main() {
     const wildcard = address.address === '0.0.0.0' || address.address === '::';
     const accessAddress = address.address === '0.0.0.0' ? '127.0.0.1' : address.address === '::' ? '::1' : address.address;
     const url = httpOrigin(accessAddress, address.port);
+    documentUrl = url;
+    localLibrary = isLoopback(accessAddress);
     if (wildcard) {
       console.log(`监听 ${httpOrigin(address.address, address.port)}，请用服务器的实际 IP 访问。`);
     } else {

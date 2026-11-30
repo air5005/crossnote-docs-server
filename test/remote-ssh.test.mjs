@@ -229,14 +229,16 @@ async function testSSH(port = 0) {
   };
 }
 
-test('a manager ticket opens a pinned SSH PTY and closes independently of the document agent', { timeout: 20_000 }, async (t) => {
+test('a web shell requires SSH login or a private browser grant and stays independent of document mounts', { timeout: 25_000 }, async (t) => {
   const binariesDirectory = await mkdtemp(path.join(os.tmpdir(), 'crossnote-terminal-'));
   const platform = path.join(binariesDirectory, 'linux-x64');
   await mkdir(platform);
   await writeFile(path.join(platform, 'crossnote-node'), bundle);
-  const server = await testSSH();
-  const registry = await createRemoteRegistry({ binariesDirectory });
-  const terminal = await createTerminalService({ remoteRegistry: registry });
+  let server = await testSSH();
+  const registry = await createRemoteRegistry({ binariesDirectory, passwordCodec: testPasswordCodec(),
+    configPath: path.join(binariesDirectory, 'config.yaml') });
+  const documentOrigin = 'http://127.0.0.1:12345';
+  const terminal = await createTerminalService({ remoteRegistry: registry, documentOrigin });
   t.after(async () => {
     await terminal.close();
     await registry.close();
@@ -245,37 +247,56 @@ test('a manager ticket opens a pinned SSH PTY and closes independently of the do
   });
   await registry.deploy({ ...source, port: server.port, fingerprint: server.fingerprint });
   const [{ id }] = registry.list();
-  const url = new URL(await terminal.open(id));
+  const url = new URL(terminal.launchLibrary());
   const endpoint = 'ws://' + url.host + '/ws';
   const ticket = url.hash.slice(1);
   assert.match(ticket, /^[A-Za-z0-9_-]{43}$/);
   assert.equal(url.search, '');
+  assert.equal(url.pathname, '/authorize');
+  assert.equal(terminal.origin, url.origin);
+  const frame = await fetch(url.origin + '/?node=' + id);
+  assert.equal(frame.status, 200);
+  assert.ok(frame.headers.get('content-security-policy').includes(documentOrigin));
+  assert.equal((await fetch(url.origin + '/authorize')).headers.get('x-frame-options'), 'DENY');
+  const target = await (await fetch(url.origin + '/target?node=' + id)).json();
+  assert.deepEqual(target, { host: source.host, name: source.name, port: server.port, username: source.username });
+  function redeem(origin, value) {
+    return fetch(url.origin + '/authorize', { method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ticket: value }) });
+  }
+  assert.equal((await redeem(documentOrigin, ticket)).status, 403);
+  const grant = await redeem(url.origin, ticket);
+  assert.equal(grant.status, 200);
+  const { session, documentUrl } = await grant.json();
+  assert.match(session, /^[A-Za-z0-9_-]{43}$/);
+  assert.equal(new URL(documentUrl).origin, documentOrigin);
+  assert.equal((await redeem(url.origin, ticket)).status, 403);
   assert.equal((await fetch(url.origin + '/issue-ticket')).status, 404);
   const [wrongHost] = await once(get(url.origin, { headers: { host: 'other.example' } }), 'response');
   assert.equal(wrongHost.statusCode, 403);
   wrongHost.resume();
 
-  for (const headers of [{ origin: 'http://example.com' }, { host: 'other.example', origin: url.origin }, {}]) {
+  for (const headers of [{ origin: documentOrigin }, { origin: 'http://example.com' }, { host: 'other.example', origin: url.origin }, {}]) {
     const foreign = new WebSocket(endpoint, { headers });
     const [response] = await once(foreign, 'error');
     assert.match(response.message, /403/);
   }
 
-  async function openSocket(token) {
+  async function openSocket(credentials) {
     const ws = new WebSocket(endpoint, { origin: url.origin });
     await once(ws, 'open');
     const message = once(ws, 'message');
-    ws.send(JSON.stringify({ type: 'open', ticket: token, cols: 96, rows: 35 }));
+    ws.send(JSON.stringify({ type: 'open', node: id, ...credentials, cols: 96, rows: 35 }));
     const [data, binary] = await message;
     assert.equal(binary, false);
     return { ws, result: JSON.parse(data.toString()) };
   }
 
-  const invalid = await openSocket('A'.repeat(43));
-  assert.equal(invalid.result.type, 'error');
-  const { ws, result } = await openSocket(ticket);
+  assert.equal((await openSocket({ session: 'A'.repeat(43) })).result.type, 'auth');
+  assert.equal((await openSocket({ trusted: true, host: source.host, username: source.username })).result.type, 'auth');
+  assert.equal((await openSocket({})).result.type, 'auth');
+  const { ws, result } = await openSocket({ session });
   assert.deepEqual(result, { type: 'ready', name: source.name });
-  assert.equal((await openSocket(ticket)).result.type, 'error');
   assert.equal(server.trace.pty.term, 'xterm-256color');
   assert.equal(server.trace.pty.cols, 96);
   assert.equal(server.trace.pty.rows, 35);
@@ -293,21 +314,49 @@ test('a manager ticket opens a pinned SSH PTY and closes independently of the do
   ws.close();
   await eof;
   assert.equal(registry.list()[0].online, true);
-  const secondUrl = new URL(await terminal.open(id));
-  const second = await openSocket(secondUrl.hash.slice(1));
+  assert.equal((await openSocket({ password: 'wrong' })).result.type, 'auth');
+  assert.deepEqual(server.trace.auth.at(-1), [source.username, 'wrong']);
+  const second = await openSocket({ password });
+  assert.equal(second.result.type, 'ready');
   const exited = once(second.ws, 'message');
   server.trace.shell.exit(42);
   server.trace.shell.end();
   assert.match(JSON.parse((await exited)[0]).message, /42/);
 
-  const lastUrl = new URL(await terminal.open(id));
-  const last = await openSocket(lastUrl.hash.slice(1));
-  const stale = new URL(await terminal.open(id));
+  const last = await openSocket({ session });
   const closed = once(last.ws, 'close');
   await registry.disconnect(id);
   await closed;
-  assert.equal((await openSocket(stale.hash.slice(1))).result.type, 'error');
-  await assert.rejects(async () => terminal.open(id), { code: 'REMOTE_OFFLINE' });
+  const commandCount = server.trace.commands.length;
+  assert.equal((await openSocket({})).result.type, 'auth');
+  const offline = await openSocket({ session });
+  assert.equal(offline.result.type, 'ready');
+  assert.equal(registry.list()[0].online, false);
+  const manual = await openSocket({ password });
+  assert.equal(manual.result.type, 'ready');
+  assert.equal(server.trace.commands.length, commandCount);
+  const stopped = Promise.all([once(offline.ws, 'close'), once(manual.ws, 'close')]);
+  await registry.disconnect(id);
+  await stopped;
+  const staleTicket = new URL(terminal.launchLibrary()).hash.slice(1);
+  const clock = t.mock.method(Date, 'now', () => Date.parse('2099-01-01'));
+  assert.equal((await openSocket({ session })).result.type, 'auth');
+  assert.equal((await redeem(url.origin, staleTicket)).status, 403);
+  clock.mock.restore();
+  const beforeFailures = server.trace.auth.length;
+  for (let i = 0; i < 4; i++) assert.equal((await openSocket({ password: 'wrong' })).result.type, 'auth');
+  assert.equal((await openSocket({ password: 'blocked' })).result.type, 'error');
+  assert.equal(server.trace.auth.length, beforeFailures + 4);
+  const port = server.port;
+  await server.close();
+  server = await testSSH(port);
+  const afterCooldown = Date.now() + 61_000;
+  const later = t.mock.method(Date, 'now', () => afterCooldown);
+  assert.match((await openSocket({ password })).result.message, /主机密钥/);
+  later.mock.restore();
+  assert.deepEqual(server.trace.auth, []);
+  await registry.remove(id);
+  assert.equal((await openSocket({ session })).result.type, 'error');
 });
 
 test('pins the host key, forwards read-only HTTP and reuses a YAML-bound password after restart', { timeout: 90_000 }, async (t) => {

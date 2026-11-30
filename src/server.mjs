@@ -59,6 +59,10 @@ export function httpOrigin(address, port) {
   return new URL(`http://${host}:${port}`).origin;
 }
 
+export function isLoopback(address) {
+  return address === '::1' || /^(?:::ffff:)?127\.\d+\.\d+\.\d+$/i.test(address);
+}
+
 function requestOrigin(request) {
   const { localAddress, localPort } = request.socket;
   const host = request.headers.host?.toLowerCase();
@@ -184,7 +188,7 @@ async function searchMounts(mounts, query, scoped) {
   return { entries, hasMore };
 }
 
-export function createDocumentServer({ root, roots = [root], configPath, upstream, vendors, remoteRegistry, allowEmpty = !!remoteRegistry }) {
+export function createDocumentServer({ root, roots = [root], configPath, upstream, vendors, remoteRegistry, getTerminalService, allowEmpty = !!remoteRegistry }) {
   if (!Array.isArray(roots) || (!roots.length && !allowEmpty) ||
       roots.some((directory) => typeof directory !== 'string' || !path.isAbsolute(directory))) {
     throw new Error('至少需要一个绝对文档目录');
@@ -218,6 +222,17 @@ export function createDocumentServer({ root, roots = [root], configPath, upstrea
       const read = get || request.method === 'HEAD';
       const controller = new AbortController();
       response.once('close', () => controller.abort());
+      if (get && pathname === '/api/ssh-terminals') {
+        response.setHeader('Cache-Control', 'no-store');
+        let origin = null;
+        let nodes = [];
+        if (getTerminalService && remoteRegistry && isLoopback(request.socket.remoteAddress) && isLoopback(request.socket.localAddress)) {
+          nodes = remoteRegistry.list().map(({ id, name, host, port, online }) => ({ id, name, host, port, online }));
+          if (nodes.length) origin = (await getTerminalService()).origin;
+        }
+        respondJSON(response, 200, { origin, nodes });
+        return;
+      }
       if (pathname === '/api/pdf/edit') {
         if (request.method !== 'POST') throw new HttpError(405, 'PDF 操作需要 POST 请求');
         // Edits transform supplied bytes and never receive a local or remote write path.
