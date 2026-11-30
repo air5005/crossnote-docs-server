@@ -2,14 +2,16 @@ import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
-import { createServer } from 'node:http';
+import { createServer, get } from 'node:http';
 import { connect } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import ssh2 from 'ssh2';
+import WebSocket from 'ws';
 import { parse, stringify } from 'yaml';
 import { createRemoteRegistry } from '../src/remote-ssh.mjs';
+import { createTerminalService } from '../src/ssh-terminal.mjs';
 
 const { Server, utils } = ssh2;
 const password = 'a password + that stays in memory';
@@ -78,6 +80,20 @@ async function testSSH(port = 0) {
     });
     client.on('session', (accept) => {
       const session = accept();
+      session.on('pty', (allow, reject, info) => {
+        trace.pty = info;
+        allow();
+      });
+      session.on('window-change', (allow, reject, info) => {
+        trace.window = info;
+        allow?.();
+      });
+      session.on('shell', (allow) => {
+        const stream = allow();
+        trace.shell = stream;
+        stream.on('data', (bytes) => stream.write(bytes));
+        stream.on('end', () => stream.end());
+      });
       session.on('exec', (begin, reject, { command }) => {
         trace.commands.push(command);
         const leaf = command.match(/\.crossnote-node-[a-f0-9-]{36}/)?.[0];
@@ -212,6 +228,87 @@ async function testSSH(port = 0) {
     },
   };
 }
+
+test('a manager ticket opens a pinned SSH PTY and closes independently of the document agent', { timeout: 20_000 }, async (t) => {
+  const binariesDirectory = await mkdtemp(path.join(os.tmpdir(), 'crossnote-terminal-'));
+  const platform = path.join(binariesDirectory, 'linux-x64');
+  await mkdir(platform);
+  await writeFile(path.join(platform, 'crossnote-node'), bundle);
+  const server = await testSSH();
+  const registry = await createRemoteRegistry({ binariesDirectory });
+  const terminal = await createTerminalService({ remoteRegistry: registry });
+  t.after(async () => {
+    await terminal.close();
+    await registry.close();
+    await server.close();
+    await rm(binariesDirectory, { recursive: true, force: true });
+  });
+  await registry.deploy({ ...source, port: server.port, fingerprint: server.fingerprint });
+  const [{ id }] = registry.list();
+  const url = new URL(await terminal.open(id));
+  const endpoint = 'ws://' + url.host + '/ws';
+  const ticket = url.hash.slice(1);
+  assert.match(ticket, /^[A-Za-z0-9_-]{43}$/);
+  assert.equal(url.search, '');
+  assert.equal((await fetch(url.origin + '/issue-ticket')).status, 404);
+  const [wrongHost] = await once(get(url.origin, { headers: { host: 'other.example' } }), 'response');
+  assert.equal(wrongHost.statusCode, 403);
+  wrongHost.resume();
+
+  for (const headers of [{ origin: 'http://example.com' }, { host: 'other.example', origin: url.origin }, {}]) {
+    const foreign = new WebSocket(endpoint, { headers });
+    const [response] = await once(foreign, 'error');
+    assert.match(response.message, /403/);
+  }
+
+  async function openSocket(token) {
+    const ws = new WebSocket(endpoint, { origin: url.origin });
+    await once(ws, 'open');
+    const message = once(ws, 'message');
+    ws.send(JSON.stringify({ type: 'open', ticket: token, cols: 96, rows: 35 }));
+    const [data, binary] = await message;
+    assert.equal(binary, false);
+    return { ws, result: JSON.parse(data.toString()) };
+  }
+
+  const invalid = await openSocket('A'.repeat(43));
+  assert.equal(invalid.result.type, 'error');
+  const { ws, result } = await openSocket(ticket);
+  assert.deepEqual(result, { type: 'ready', name: source.name });
+  assert.equal((await openSocket(ticket)).result.type, 'error');
+  assert.equal(server.trace.pty.term, 'xterm-256color');
+  assert.equal(server.trace.pty.cols, 96);
+  assert.equal(server.trace.pty.rows, 35);
+  ws.send(JSON.stringify({ type: 'resize', cols: 107, rows: 46 }));
+  const input = '中文\u0003\u001b[A';
+  const echoed = once(ws, 'message');
+  ws.send(JSON.stringify({ type: 'input', data: input }));
+  const [raw, binary] = await echoed;
+  assert.equal(binary, true);
+  assert.equal(raw.toString(), input);
+  assert.equal(server.trace.window.cols, 107);
+  assert.equal(server.trace.window.rows, 46);
+  assert.deepEqual(server.trace.auth, [[source.username, password]]);
+  const eof = once(server.trace.shell, 'close');
+  ws.close();
+  await eof;
+  assert.equal(registry.list()[0].online, true);
+  const secondUrl = new URL(await terminal.open(id));
+  const second = await openSocket(secondUrl.hash.slice(1));
+  const exited = once(second.ws, 'message');
+  server.trace.shell.exit(42);
+  server.trace.shell.end();
+  assert.match(JSON.parse((await exited)[0]).message, /42/);
+
+  const lastUrl = new URL(await terminal.open(id));
+  const last = await openSocket(lastUrl.hash.slice(1));
+  const stale = new URL(await terminal.open(id));
+  const closed = once(last.ws, 'close');
+  await registry.disconnect(id);
+  await closed;
+  assert.equal((await openSocket(stale.hash.slice(1))).result.type, 'error');
+  await assert.rejects(async () => terminal.open(id), { code: 'REMOTE_OFFLINE' });
+});
 
 test('pins the host key, forwards read-only HTTP and reuses a YAML-bound password after restart', { timeout: 90_000 }, async (t) => {
   const scratch = await mkdtemp(path.join(os.tmpdir(), 'crossnote-ssh-'));

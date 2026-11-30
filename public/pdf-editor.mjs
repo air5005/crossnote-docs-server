@@ -16,6 +16,38 @@ let renderTask;
 let lastState;
 let previewWidth;
 let point;
+let bodyPage;
+let selectedText;
+let regionChoice;
+let regionBounds;
+let regionOriginal = '';
+let displayedPage;
+let drag;
+let recognition;
+
+const editingBody = () => $('tool').value === 'body';
+const hasBodyDraft = () => regionBounds ? $('body-text').value !== regionOriginal : selectedText && $('body-text').value !== selectedText.text;
+
+function canDiscardBodyDraft() {
+  return !hasBodyDraft() || confirm('这段文字尚未应用。放弃当前修改？');
+}
+
+function clearTextSelection() {
+  stopRecognition();
+  if (drag) {
+    if ($('paper').hasPointerCapture(drag.pointerId)) $('paper').releasePointerCapture(drag.pointerId);
+    drag = undefined;
+  }
+  selectedText = undefined;
+  regionBounds = undefined;
+  regionOriginal = '';
+  $('paper').querySelector('.body-region')?.remove();
+  $('body-text').value = '';
+  $('body-label').hidden = true;
+  $('body-limit').hidden = true;
+  $('body-hint').hidden = false;
+  $('body-hint').textContent = '正在查找可编辑文字…';
+}
 
 const dirty = () => pending || Boolean(current && !current.original && !current.downloaded);
 function notify(type, fields = {}) {
@@ -37,7 +69,8 @@ function refresh() {
   $('save').disabled = disabled || current.original || pending;
   $('revert').disabled = disabled || !previous;
   const remove = $('tool').value === 'removeWatermark';
-  $('apply').disabled = disabled || (remove && !current?.info.watermarkPages.length);
+  $('apply').disabled = disabled || (editingBody() && !hasBodyDraft() && !regionBounds) || (remove && !current?.info.watermarkPages.length);
+  $('apply').textContent = editingBody() && (regionBounds || selectedText) && !$('body-text').value ? '删除所选文字并预览' : '应用并预览';
   if (remove && current) {
     const pages = current.info.watermarkPages;
     $('detected').textContent = pages.length ? '检测到可移除水印的页码：' + compactPages(pages) :
@@ -140,6 +173,9 @@ function makeOperation() {
 function updateFields() {
   const type = $('tool').value;
   const text = type === 'text' || type === 'watermark';
+  $('body-fields').hidden = !editingBody();
+  $('scope-field').hidden = editingBody();
+  $('paper').classList.toggle('pick-region', editingBody() && $('region-mode').checked);
   $('point-option').hidden = type !== 'text';
   if (type !== 'text' && $('position').value === 'point') $('position').value = 'center';
   showPoint();
@@ -147,7 +183,7 @@ function updateFields() {
   $('watermark-fields').hidden = type !== 'watermark';
   $('rotate-field').hidden = type !== 'rotate';
   $('detected').hidden = type !== 'removeWatermark';
-  $('range-field').hidden = $('scope').value !== 'custom';
+  $('range-field').hidden = editingBody() || $('scope').value !== 'custom';
   $('text-label').textContent = type === 'text' ? '添加的文字' : '水印文字';
   $('text').placeholder = type === 'text' ? '输入要添加的文字' : '例如：内部资料';
   for (const id of ['size', 'text', 'position']) $(id).disabled = !text;
@@ -186,6 +222,195 @@ function clearRender() {
   renderTask?.cancel();
   renderTask = undefined;
 }
+
+function selectText(object, button) {
+  if (busy || !editingBody()) return;
+  if (selectedText?.id !== object.id) {
+    if (!canDiscardBodyDraft()) return;
+    $('paper').querySelector('[aria-pressed="true"]')?.setAttribute('aria-pressed', 'false');
+    button.setAttribute('aria-pressed', 'true');
+    selectedText = object;
+    $('body-text').value = object.text;
+    $('body-label').hidden = false;
+    $('body-limit').hidden = false;
+    $('body-limit').textContent = '每次编辑一个单行文字对象，最多 2000 个字符。清空后应用可删除该段文字。';
+    $('body-hint').hidden = true;
+    pending = false;
+    refresh();
+  }
+  $('body-text').focus();
+  $('body-text').select();
+}
+
+function applySelectionMode() {
+  const layer = $('paper').querySelector('.body-layer');
+  const region = regionChoice ?? (layer ? !layer.childElementCount : false);
+  $('region-mode').checked = region;
+  $('paper').classList.toggle('pick-region', editingBody() && region);
+  if (layer) layer.hidden = region;
+  if (region) {
+    $('body-hint').textContent = (layer && !layer.childElementCount ? '本页没有可点选的文字对象。' : '') +
+      '在页面上拖框，完整选中一行字形并避开图片、边框和底纹。扫描图像中的文字无法单独替换。';
+  } else {
+    $('body-hint').textContent = layer?.childElementCount ? '点击页面上的文字以编辑。' :
+      '没有可点选的文字对象，可切换为框选编辑。';
+  }
+}
+$('region-mode').onchange = () => {
+  const requested = $('region-mode').checked;
+  if (!canDiscardBodyDraft()) { $('region-mode').checked = !requested; return; }
+  clearTextSelection();
+  $('paper').querySelector('[aria-pressed="true"]')?.setAttribute('aria-pressed', 'false');
+  regionChoice = requested;
+  applySelectionMode();
+  pending = false;
+  refresh();
+};
+
+function paintRegion(a, b) {
+  let mark = $('paper').querySelector('.body-region');
+  if (!mark) {
+    mark = document.createElement('div');
+    mark.className = 'body-region';
+    $('paper').append(mark);
+  }
+  mark.style.left = Math.min(a[0], b[0]) * 100 + '%';
+  mark.style.top = Math.min(a[1], b[1]) * 100 + '%';
+  mark.style.width = Math.abs(a[0] - b[0]) * 100 + '%';
+  mark.style.height = Math.abs(a[1] - b[1]) * 100 + '%';
+}
+function paintSavedRegion() {
+  if (!regionBounds || !displayedPage) { $('paper').querySelector('.body-region')?.remove(); return; }
+  const { view } = displayedPage;
+  const [x1, y1, x2, y2] = view.convertToViewportRectangle(regionBounds);
+  paintRegion([x1 / view.width, y1 / view.height], [x2 / view.width, y2 / view.height]);
+}
+function stopRecognition(message) {
+  if (recognition) {
+    clearTimeout(recognition.timer);
+    recognition.controller.abort();
+    recognition = undefined;
+  }
+  $('ocr-progress').hidden = !message;
+  $('cancel-ocr').hidden = true;
+  $('ocr-status').textContent = message || '';
+}
+$('cancel-ocr').onclick = () => { stopRecognition('识别已取消，可直接输入替换文字。'); $('body-text').focus(); };
+function recognizeRegion(page, bounds) {
+  stopRecognition();
+  const controller = new AbortController();
+  const { signal } = controller;
+  $('ocr-progress').hidden = false;
+  $('ocr-status').textContent = '正在本机识别选区，可直接输入替换文字。';
+  $('cancel-ocr').hidden = false;
+  const timer = setTimeout(async () => {
+    try {
+      const { recognizeTextRegion } = await import('./pdf-body-ocr.mjs');
+      if (signal.aborted) return;
+      const result = await recognizeTextRegion(page, bounds, { signal });
+      if (signal.aborted) return;
+      const text = result.replace(/[\r\n]+/g, ' ').trim();
+      if (text && [...text].length <= 2000) {
+        regionOriginal = text;
+        $('body-text').value = text;
+        stopRecognition('已识别原字，请核对后修改。');
+        refresh();
+      } else {
+        stopRecognition('未识别出合适的单行文字，可直接输入。');
+      }
+    } catch {
+      if (!signal.aborted) stopRecognition('本机识别未完成，可直接输入替换文字。');
+    }
+  }, 250);
+  recognition = { controller, timer };
+}
+function paperPoint(event) {
+  const rect = $('paper').getBoundingClientRect();
+  return [Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width)),
+    Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height))];
+}
+$('paper').onpointerdown = event => {
+  if (busy || drag || event.button !== 0 || !editingBody() || !$('region-mode').checked ||
+      number !== displayedPage?.number || current.blob !== displayedPage.blob) return;
+  event.preventDefault();
+  drag = { start: paperPoint(event), pointerId: event.pointerId };
+  $('paper').setPointerCapture(event.pointerId);
+};
+$('paper').onpointermove = event => {
+  if (drag?.pointerId === event.pointerId) paintRegion(drag.start, paperPoint(event));
+};
+$('paper').onpointerup = event => {
+  if (drag?.pointerId !== event.pointerId) return;
+  const { start } = drag;
+  const end = paperPoint(event);
+  drag = undefined;
+  $('paper').releasePointerCapture(event.pointerId);
+  const { view } = displayedPage;
+  if (Math.abs(end[0] - start[0]) * view.width < 4 || Math.abs(end[1] - start[1]) * view.height < 4 || !canDiscardBodyDraft()) {
+    paintSavedRegion();
+    return;
+  }
+  const [x1, y1] = view.convertToPdfPoint(start[0] * view.width, start[1] * view.height);
+  const [x2, y2] = view.convertToPdfPoint(end[0] * view.width, end[1] * view.height);
+  regionBounds = [Math.min(x1, x2), Math.min(y1, y2), Math.max(x1, x2), Math.max(y1, y2)];
+  regionOriginal = '';
+  $('body-label').hidden = false;
+  $('body-hint').hidden = true;
+  $('body-limit').hidden = false;
+  $('body-limit').textContent = '输入单行替换文字，最多 2000 个字符。留空后应用将删除框内完整字形。';
+  $('body-text').value = '';
+  $('body-text').focus();
+  pending = false;
+  paintSavedRegion();
+  recognizeRegion(displayedPage.page, regionBounds);
+  refresh();
+};
+$('paper').onlostpointercapture = event => {
+  if (drag?.pointerId === event.pointerId) { drag = undefined; paintSavedRegion(); }
+};
+
+async function buildTextLayer(view, serial) {
+  const isCurrent = () => serial === renderSerial && editingBody() && !signal.aborted;
+  if (!bodyPage || bodyPage.blob !== current.blob || bodyPage.number !== number) {
+    const blob = current.blob;
+    const pageNumber = number;
+    const objects = import('./pdf-body.mjs').then(api => api.listTextObjects(blob, pageNumber));
+    bodyPage = { blob, number, objects };
+  }
+  try {
+    const objects = await bodyPage.objects;
+    if (!isCurrent()) return;
+    const layer = document.createElement('div');
+    layer.className = 'body-layer';
+    for (const object of objects) {
+      const [x1, y1, x2, y2] = view.convertToViewportRectangle(object.bounds);
+      const left = Math.max(0, Math.min(x1, x2));
+      const top = Math.max(0, Math.min(y1, y2));
+      const width = Math.min(view.width, Math.max(x1, x2)) - left;
+      const height = Math.min(view.height, Math.max(y1, y2)) - top;
+      if (!(width > 0 && height > 0)) continue;
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'body-hit';
+      button.setAttribute('aria-label', '编辑文字：' + object.text.slice(0, 100));
+      button.setAttribute('aria-pressed', String(object.id === selectedText?.id));
+      button.style.left = left / view.width * 100 + '%';
+      button.style.top = top / view.height * 100 + '%';
+      button.style.width = width / view.width * 100 + '%';
+      button.style.height = height / view.height * 100 + '%';
+      button.onclick = () => selectText(object, button);
+      layer.append(button);
+    }
+    $('paper').append(layer);
+    applySelectionMode();
+  } catch (e) {
+    if (isCurrent()) {
+      bodyPage = undefined;
+      $('body-hint').textContent = '无法读取本页文字。' + e.message;
+    }
+  }
+}
+
 async function drawPage() {
   clearRender();
   const serial = renderSerial;
@@ -210,7 +435,12 @@ async function drawPage() {
     canvas.style.height = view.height + 'px';
     renderTask = page.render({ canvas, viewport: view, transform: [ratio, 0, 0, ratio, 0, 0] });
     await renderTask.promise;
-    if (serial === renderSerial) $('paper').replaceChildren(canvas);
+    if (serial === renderSerial) {
+      $('paper').replaceChildren(canvas);
+      displayedPage = { view, page, rotation: page.rotate, number, blob: current.blob };
+      paintSavedRegion();
+      if (editingBody()) void buildTextLayer(view, serial);
+    }
   } catch (e) {
     if (serial === renderSerial && !signal.aborted) {
       $('paper').replaceChildren();
@@ -237,6 +467,11 @@ async function show(version, pageNumber) {
   clearRender();
   current = version;
   doc = opened;
+  bodyPage = undefined;
+  regionChoice = undefined;
+  displayedPage = undefined;
+  $('paper').querySelector('.body-layer')?.remove();
+  clearTextSelection();
   point = undefined;
   if ($('position').value === 'point') $('position').value = 'center';
   showPoint();
@@ -256,7 +491,15 @@ async function work(message, action) {
 function go(n) {
   if (busy || !current || !Number.isInteger(n)) return;
   const next = Math.min(Math.max(n, 1), current.info.pageCount);
-  if (next !== number) { point = undefined; showPoint(); }
+  if (next === number) { refresh(); return; }
+  if (!canDiscardBodyDraft()) { refresh(); return; }
+  if (editingBody()) pending = false;
+  regionChoice = undefined;
+  displayedPage = undefined;
+  clearTextSelection();
+  $('paper').querySelector('.body-layer')?.remove();
+  point = undefined;
+  showPoint();
   number = next;
   $('viewport').scrollTop = 0;
   refresh();
@@ -266,6 +509,10 @@ $('prev').onclick = () => go(number - 1);
 $('next').onclick = () => go(number + 1);
 $('page').onchange = () => go(Number($('page').value));
 $('tool').onchange = () => {
+  if (!canDiscardBodyDraft()) { $('tool').value = 'body'; refresh(); return; }
+  clearTextSelection();
+  regionChoice = undefined;
+  $('paper').querySelector('.body-layer')?.remove();
   point = undefined;
   if ($('scope').value !== 'custom') {
     $('scope').value = ['text', 'rotate', 'delete'].includes($('tool').value) ? 'current' : 'all';
@@ -275,29 +522,47 @@ $('tool').onchange = () => {
   pending = false;
   if ($('status').dataset.error === 'true') status('');
   updateFields();
+  if (editingBody()) void drawPage();
 };
 $('scope').onchange = updateFields;
 $('edit-form').oninput = e => {
-  if (e.target.id !== 'tool') pending = true;
+  if (e.target.id === 'body-text' && recognition) stopRecognition();
+  if (e.target.id !== 'tool') pending = editingBody() ? Boolean(hasBodyDraft()) : true;
   refresh();
 };
 $('edit-form').onsubmit = event => {
   event.preventDefault();
   let operation;
-  try { operation = makeOperation(); } catch (e) { status(e.message, true); return; }
+  let replacement;
+  if (editingBody()) {
+    if (!regionBounds && !hasBodyDraft()) return;
+    const text = $('body-text').value;
+    if (/[\r\n\u0000]/.test(text) || [...text].length > 2000) { status('请输入不超过 2000 个字符的单行文字。', true); return; }
+    replacement = regionBounds ? { pageNumber: number, bounds: regionBounds, rotation: displayedPage.rotation, text }
+      : { pageNumber: number, id: selectedText.id, expected: selectedText.text, text };
+    stopRecognition();
+  } else {
+    try { operation = makeOperation(); } catch (e) { status(e.message, true); return; }
+  }
   pending = true;
   void work('正在处理 PDF…', async () => {
-    const { op, targetPage } = operation;
     const before = { version: current, number };
-    const bytes = await pdfBlob(await editRequest('apply', current.blob, op));
+    let bytes;
+    if (replacement) {
+      const api = await import('./pdf-body.mjs');
+      bytes = replacement.bounds ? await api.replaceTextRegion(current.blob, replacement) : await api.replaceTextObject(current.blob, replacement);
+      if (bytes.size > maxBytes) throw new Error('编辑结果超过 64 MiB。');
+    } else {
+      bytes = await pdfBlob(await editRequest('apply', current.blob, operation.op));
+    }
     const updated = await inspect(bytes);
     status('已应用，可继续编辑或另存副本。');
-    await show(updated, targetPage);
+    await show(updated, operation?.targetPage ?? number);
     previous = before;
     pending = false;
   });
 };
-$('revert').onclick = () => void work('正在撤销…', async () => {
+$('revert').onclick = () => canDiscardBodyDraft() && void work('正在撤销…', async () => {
   if (!previous) return;
   status('已撤销上一步。');
   await show(previous.version, previous.number);
@@ -357,7 +622,7 @@ const resize = new ResizeObserver(() => {
   if (width !== previewWidth) { previewWidth = width; void drawPage(); }
 });
 resize.observe($('viewport'));
-window.addEventListener('pagehide', () => { resize.disconnect(); clearRender(); controller.abort(); void doc?.destroy(); }, { once: true });
+window.addEventListener('pagehide', () => { resize.disconnect(); clearRender(); stopRecognition(); controller.abort(); void doc?.destroy(); }, { once: true });
 
 async function start() {
   busy = false;
@@ -373,4 +638,5 @@ async function start() {
     await show(version, target);
   });
 }
+updateFields();
 void start();

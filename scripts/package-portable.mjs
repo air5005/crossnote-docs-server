@@ -56,6 +56,12 @@ async function checkDependencyLinks(directory, dependencies) {
 }
 
 function packageDependency(source, dependencies) {
+  // The offline OCR uses int8 language data and the two self-contained LSTM
+  // engines. Other model/engine builds in these packages duplicate tens of MB.
+  const name = path.relative(dependencies, source).split(path.sep).join('/');
+  if (/^@tesseract\.js-data\/(?:chi_sim|eng)\/4\.0\.0(?:\/|$)/.test(name)) return false;
+  if (/^tesseract\.js-core\/tesseract-core[.-]/.test(name)
+      && !/^tesseract\.js-core\/tesseract-core-(?:simd-)?lstm\.wasm\.js$/.test(name)) return false;
   return source !== path.join(dependencies, '.package-lock.json') &&
     source !== path.join(dependencies, '.bin') && path.basename(source) !== '.git';
 }
@@ -96,7 +102,7 @@ async function build() {
   const manifest = JSON.parse(await readFile(manifestFile, 'utf8'));
   const dependencies = path.join(project, 'node_modules');
   const requireFromProject = createRequire(manifestFile);
-  for (const specifier of ['crossnote/cli', 'docx-preview', 'exceljs/dist/exceljs.min.js', 'jszip/dist/jszip.min.js', 'markdown-it', 'pdfjs-dist/build/pdf.min.mjs', 'pdfjs-dist/build/pdf.worker.min.mjs', 'ssh2', 'yaml']) {
+  for (const specifier of ['crossnote/cli', 'docx-preview', 'exceljs/dist/exceljs.min.js', 'jszip/dist/jszip.min.js', 'markdown-it', 'pdfjs-dist/build/pdf.min.mjs', 'pdfjs-dist/build/pdf.worker.min.mjs', '@embedpdf/pdfium/pdfium.wasm', '@xterm/xterm', '@xterm/addon-fit', 'ws', 'ssh2', 'yaml']) {
     let resolved;
     try {
       resolved = await realpath(requireFromProject.resolve(specifier));

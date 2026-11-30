@@ -58,6 +58,11 @@ test('serves a remote-only Windows library and accepts management only on the pr
       { event: 'remote-result', requestId: 'fixture-list', ok: true, result: [] });
     const missing = await send({ action: 'directories', id: 'missing', source: { directories: [] }, requestId: 'fixture-dirs' });
     assert.equal(missing.code, 'REMOTE_NOT_FOUND');
+    const terminal = await send({ action: 'terminal', id: 'missing', requestId: 'fixture-terminal' });
+    assert.equal(terminal.code, 'REMOTE_NOT_FOUND');
+    for (const route of ['/api/remote/terminal', '/ws', '/ssh-terminal.html']) {
+      assert.equal((await fetch(new URL(route, url))).status, 404);
+    }
     const secret = '测试口令-仅通过本机管道';
     const source = { name: '远程节点', host: 'not-an-ip.test', port: 22, username: 'fixture', password: secret, directory: '/docs' };
     assert.equal((await send({ action: 'deploy', requestId: 'fixture-deploy', source })).ok, false);

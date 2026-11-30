@@ -17,6 +17,7 @@ $script:serviceUrl = $null
 $script:configReady = $false
 $script:logReaders = @{}
 $script:logTasks = @{}
+. ([scriptblock]::Create([IO.File]::ReadAllText((Join-Path $project 'windows\ssh-terminal.ps1'))))
 . ([scriptblock]::Create([IO.File]::ReadAllText((Join-Path $project 'windows\remote-manager.ps1'))))
 
 $colors = @{

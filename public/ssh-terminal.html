@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>SSH 终端</title>
+  <link rel="stylesheet" href="/xterm.css">
+  <link rel="stylesheet" href="/terminal.css">
+</head>
+<body>
+  <header>
+    <strong id="node-name">SSH 终端</strong>
+    <span id="status" role="status" data-state="connecting">正在连接…</span>
+    <div class="actions">
+      <button id="copy" type="button" title="复制选中文本（Ctrl+Shift+C）" disabled>复制</button>
+      <button id="paste" type="button" title="粘贴到终端（Ctrl+Shift+V）" disabled>粘贴</button>
+    </div>
+  </header>
+  <main id="console" aria-label="远程交互式终端"></main>
+  <p id="notice" role="status" hidden></p>
+  <script src="/xterm.js"></script>
+  <script src="/addon-fit.js"></script>
+  <script type="module" src="/terminal.mjs"></script>
+</body>
+</html>

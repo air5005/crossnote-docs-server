@@ -20,7 +20,10 @@ if (windows) {
   const peOffset = launcher.readUInt32LE(0x3c);
   assert.equal(launcher.readUInt32LE(peOffset), 0x4550, 'Windows launcher must be a PE executable');
   assert.equal(launcher.readUInt16LE(peOffset + 92), 2, 'Launcher must use the Windows GUI subsystem');
-  for (const file of ['windows/remote-manager.ps1', 'windows/config-cli.mjs', 'config.example.yaml', 'README.md']) {
+  for (const file of ['windows/remote-manager.ps1', 'windows/config-cli.mjs', 'windows/ssh-terminal.ps1',
+    'windows/SshTerminalView.cs', 'windows/webview2/Microsoft.Web.WebView2.Core.dll',
+    'windows/webview2/Microsoft.Web.WebView2.WinForms.dll', 'windows/webview2/x64/WebView2Loader.dll',
+    'config.example.yaml', 'README.md']) {
     assert.ok((await stat(path.join(root, file))).size > 0, `Windows package is missing ${file}`);
   }
   // Start the managed service with a saved, disconnected node. It needs no SSH server.
@@ -96,6 +99,12 @@ try {
   const pdfWorker = await fetch(address('/vendor/pdf.worker.mjs'), { signal: AbortSignal.timeout(10_000) });
   assert.equal(pdfWorker.status, 200);
   await pdfWorker.body.cancel();
+  for (const asset of ['/pdf-body-worker.mjs', '/pdf-body-engine.mjs', '/vendor/pdfium.wasm',
+    '/vendor/pdf-body-font.ttf', '/vendor/ocr/recognize.mjs', '/vendor/ocr/chi_sim.traineddata.gz',
+    '/vendor/ocr/eng.traineddata.gz', '/vendor/ocr/tesseract-core-lstm.wasm.js']) {
+    const response = await fetch(address(asset), { method: 'HEAD', signal: AbortSignal.timeout(10_000) });
+    assert.equal(response.status, 200, 'Missing packaged PDF editing asset ' + asset);
+  }
   const pdf = await readFile(new URL('./fixtures/two-pages.pdf', import.meta.url));
   const mark = { type: 'watermark', pages: '2', text: '内部资料', position: 'center', fontSize: 24, angle: 35, opacity: 0.35 };
   const marked = await fetch(address('/api/pdf/edit?command=apply'), {

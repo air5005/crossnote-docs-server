@@ -28,6 +28,20 @@ fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
 legend { margin: 0 0 14px; padding: 0; font-size: 1rem; font-weight: 700; }
 fieldset label, dialog label { display: flex; flex-direction: column; gap: 4px; margin-bottom: 12px; font-weight: 550; }
 label input, label select { font-weight: 400; }
+#body-text { box-sizing: border-box; width: 100%; min-height: 70px; padding: 7px 8px; resize: vertical; font: inherit; color: inherit; border: 1px solid var(--border); border-radius: 5px; }
+.region-toggle { display: flex; flex-direction: row; align-items: center; gap: 6px; }
+.region-toggle input { min-height: 0; margin: 0; accent-color: var(--green); }
+#paper.pick-region { touch-action: none; user-select: none; cursor: crosshair; }
+.body-region { position: absolute; pointer-events: none; border: 1px dashed var(--green); background: #32856c22; }
+#ocr-progress { margin: 0 0 10px; font-size: .89rem; color: #53665c; }
+#cancel-ocr { min-height: 24px; margin: 3px 0; padding: 0 5px; font-size: inherit; }
+.body-layer { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+.body-hit {
+  position: absolute; pointer-events: auto; padding: 0; margin: 0; min-height: 0;
+  min-width: 0; border: 0; border-radius: 1px; background: transparent; cursor: text;
+}
+.body-hit:hover:enabled, .body-hit:focus-visible { outline: 1px solid #348470; outline-offset: 0; background: #32856c18; }
+.body-hit[aria-pressed="true"] { outline: 2px solid var(--green); outline-offset: 1px; background: #32856c28; }
 .pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 #apply { width: 100%; margin-top: 4px; }
 .note, #status { color: #53665c; font-size: .89rem; overflow-wrap: anywhere; }

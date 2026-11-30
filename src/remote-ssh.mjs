@@ -161,7 +161,7 @@ async function loadRemoteRows(file) {
 
 function newSession(onClose) {
   const client = new Client();
-  const session = { client, ended: false, requests: 0 };
+  const session = { client, ended: false, requests: 0, shells: 0 };
   session.closed = new Promise((resolve) => client.once('close', () => {
     session.ended = true;
     onClose();
@@ -688,6 +688,40 @@ export async function createRemoteRegistry({
         host: profile.host,
         online: isOnline(profile.id),
       })));
+    },
+
+    // Bind the manager's single-use ticket to this specific authenticated connection.
+    terminalTarget(id) {
+      const { name } = known(id);
+      const session = sessions.get(id);
+      const offline = () => remoteError('REMOTE_OFFLINE', '请先连接远程节点', 503);
+      if (!session || session.ended) throw offline();
+      return {
+        name,
+        async shell(cols, rows, signal) {
+          signal.throwIfAborted();
+          if (sessions.get(id) !== session || session.ended) throw offline();
+          if (session.shells >= 8) throw remoteError('REMOTE_BUSY', '此节点的终端数已达上限', 503);
+          session.shells++;
+          const opening = sshCall((done) => session.client.shell({ term: 'xterm-256color', cols, rows }, done),
+            'SSH_SHELL_FAILED', 'SSH 服务拒绝打开交互终端');
+          // A pending SSH channel-open cannot be canceled. Keep its slot until the
+          // server replies, then dispose of it if the WebView has already closed.
+          const channel = opening.then((stream) => {
+            stream.on('error', () => {});
+            stream.once('close', () => { session.shells--; });
+            if (signal.aborted || session.ended || sessions.get(id) !== session) {
+              stream.destroy();
+              throw offline();
+            }
+            return stream;
+          }, (error) => {
+            session.shells--;
+            throw error;
+          });
+          return abortable(channel, signal);
+        },
+      };
     },
 
     async deploy(source) {

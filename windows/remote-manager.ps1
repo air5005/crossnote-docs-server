@@ -198,6 +198,7 @@ function Update-RemoteAvailability {
     $ui.List.Enabled = $available
     $ui.New.Enabled = $available
     $ui.Refresh.Enabled = $available
+    $ui.Terminal.Enabled = $available -and $connected
     $ui.Password.Enabled = $available
     $ui.PasswordCue.Visible = $ready -and ($connected -or $saved) -and
         $ui.Password.TextLength -eq 0 -and -not $ui.Password.Focused
@@ -415,6 +416,14 @@ function Receive-RemoteResult($response) {
         return
     }
 
+    if ($pending.Action -eq 'terminal') {
+        $node = Get-SelectedRemoteNode
+        if ($node -and $node.id -ceq $pending.Target) {
+            Show-RemoteTerminal ([string]$response.result) $node
+        }
+        Update-RemoteAvailability
+        return
+    }
     if ($suggestion) {
         Set-RemoteSuggestions $response.result
         if ($pending.Explicit) {
@@ -532,12 +541,19 @@ function Show-RemoteManager {
             [void]$layout.RowStyles.Add([Windows.Forms.RowStyle]::new('Percent', 100))
         }
     }
-    $dialog.Controls.Add($layout)
+    $tabs = [Windows.Forms.TabControl]::new()
+    $tabs.Dock = 'Fill'
+    $nodesTab = [Windows.Forms.TabPage]::new('节点管理')
+    $nodesTab.BackColor = $colors.Background
+    $nodesTab.Controls.Add($layout)
+    $tabs.TabPages.Add($nodesTab)
+    $dialog.Controls.Add($tabs)
 
     $new = New-Button '新建节点'
     $refresh = New-Button '刷新列表'
+    $terminal = New-Button '打开 SSH 终端'
     $toolbar = New-Toolbar
-    $toolbar.Controls.AddRange(@($new, $refresh))
+    $toolbar.Controls.AddRange(@($new, $refresh, $terminal))
     $layout.Controls.Add($toolbar, 0, 0)
 
     $list = [Windows.Forms.ListView]::new()
@@ -657,6 +673,7 @@ function Show-RemoteManager {
     $layout.Controls.Add($status, 0, 5)
     $script:remoteUi = @{
         Dialog = $dialog; List = $list; Status = $status; Updating = $false
+        Tabs = $tabs; NodesTab = $nodesTab; CloseNodes = $close; Terminal = $terminal
         Name = $name; Host = $hostName; Port = $port; Username = $username
         Password = $password; Directory = $directory; New = $new; Refresh = $refresh
         PasswordCue = $passwordCue; PasswordHint = $passwordHint
@@ -764,6 +781,13 @@ function Show-RemoteManager {
     $saveDirectories.Add_Click({ Save-RemoteDirectoryDraft })
 
     $refresh.Add_Click({ Send-RemoteRequest 'list' })
+    $terminal.Add_Click({ Request-RemoteTerminal })
+    $tabs.Add_SelectedIndexChanged({
+        $ui = $script:remoteUi
+        if ($ui) {
+            $ui.Dialog.CancelButton = if ($ui.Tabs.SelectedTab -eq $ui.NodesTab) { $ui.CloseNodes } else { $null }
+        }
+    })
     $deploy.Add_Click({ Start-RemoteDeployment })
     $disconnect.Add_Click({ Send-RemoteRequest 'disconnect' $null (Get-SelectedRemoteNode).id })
     $remove.Add_Click({ Send-RemoteRequest 'remove' $null (Get-SelectedRemoteNode).id })

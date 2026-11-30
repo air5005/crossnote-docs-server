@@ -7,12 +7,13 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { resolveSettings } from './config.mjs';
+import { pdfOcrAssets } from './pdf-ocr-assets.mjs';
 import { launchCrossnote } from './crossnote.mjs';
 import { createDocumentServer, httpOrigin } from './server.mjs';
 
 const require = createRequire(import.meta.url);
 
-async function handleManagerLine(line, remoteRegistry) {
+async function handleManagerLine(line, remoteRegistry, openTerminal) {
   // This control channel is the private, redirected stdin of the Windows child.
   // Keep its input out of HTTP, arguments, and diagnostic logs.
   if (line.length > 1024 * 1024) return;
@@ -30,6 +31,7 @@ async function handleManagerLine(line, remoteRegistry) {
     if (action === 'deploy') await remoteRegistry.deploy(source);
     else if (action === 'directories') await remoteRegistry.setDirectories(id, source?.directories);
     else if (action === 'suggest') reply.result = await remoteRegistry.suggestDirectories(source);
+    else if (action === 'terminal') reply.result = await openTerminal(id);
     else if (action === 'remove') await remoteRegistry.remove(id);
     else if (action === 'disconnect') await remoteRegistry.disconnect(id);
     else if (action !== 'list') throw new Error('未知的远端节点操作');
@@ -70,11 +72,15 @@ async function main() {
   const { host, port, directories: roots } = await resolveSettings(values, positionals, { allowEmpty: managed });
   if (values['check-config']) return;
   const vendors = new Map([
+    ...pdfOcrAssets(),
     ['/vendor/jszip.js', require.resolve('jszip/dist/jszip.min.js')],
     ['/vendor/docx-preview.js', path.join(path.dirname(require.resolve('docx-preview')), 'docx-preview.js')],
     ['/vendor/exceljs.js', require.resolve('exceljs/dist/exceljs.min.js')],
     ['/vendor/pdf.mjs', require.resolve('pdfjs-dist/build/pdf.min.mjs')],
     ['/vendor/pdf.worker.mjs', require.resolve('pdfjs-dist/build/pdf.worker.min.mjs')],
+    ['/vendor/pdfium.mjs', path.join(path.dirname(require.resolve('@embedpdf/pdfium')), 'index.browser.js')],
+    ['/vendor/pdfium.wasm', [require.resolve('@embedpdf/pdfium/pdfium.wasm'), 'application/wasm']],
+    ['/vendor/pdf-body-font.ttf', [fileURLToPath(new URL('../runtime/pdf-tool/fonts/CrossnoteSans.ttf', import.meta.url)), 'font/ttf']],
   ]);
   const pdfAssets = path.dirname(require.resolve('pdfjs-dist/package.json'));
   for (const directory of ['cmaps', 'standard_fonts', 'iccs', 'wasm']) {
@@ -87,13 +93,23 @@ async function main() {
   let child;
   let server;
   let remoteRegistry;
+  let terminalService;
   let control;
   let stopping = false;
+  async function openTerminal(id) {
+    terminalService ??= import('./ssh-terminal.mjs')
+      .then(({ createTerminalService }) => createTerminalService({ remoteRegistry }))
+      .catch(error => { terminalService = undefined; throw error; });
+    const service = await terminalService;
+    if (stopping) throw new Error('文档服务正在关闭');
+    return service.open(id);
+  }
   function stop() {
     if (stopping) return;
     stopping = true;
     child?.kill();
     control?.close();
+    terminalService?.then(service => service.close()).catch(() => {});
     remoteRegistry?.close();
     server?.close();
     server?.closeAllConnections();
@@ -116,7 +132,7 @@ async function main() {
       }
       if (!stopping) {
         control = createInterface({ input: process.stdin, crlfDelay: Infinity });
-        control.on('line', (line) => { if (!stopping) void handleManagerLine(line, remoteRegistry); });
+        control.on('line', (line) => { if (!stopping) void handleManagerLine(line, remoteRegistry, openTerminal); });
       }
     }
     if (stopping) {

@@ -31,6 +31,7 @@
           <legend>PDF 编辑</legend>
           <label>操作
             <select id="tool">
+              <option value="body">编辑正文</option>
               <option value="watermark">添加水印</option>
               <option value="removeWatermark">移除水印</option>
               <option value="text">添加文字</option>
@@ -38,7 +39,19 @@
               <option value="delete">删除页面</option>
             </select>
           </label>
-          <label>应用到
+          <div id="body-fields">
+            <label class="region-toggle"><input id="region-mode" type="checkbox">框选一行文字</label>
+            <p id="body-hint" class="note" role="status">点击页面上的文字以编辑。</p>
+            <label id="body-label" hidden>替换文字
+              <textarea id="body-text" rows="4" spellcheck="false" aria-describedby="body-limit"></textarea>
+            </label>
+            <p id="body-limit" class="note" hidden>每次编辑一个单行文字对象，最多 2000 个字符。清空后应用可删除该段文字。</p>
+            <div id="ocr-progress" hidden>
+              <span id="ocr-status" role="status"></span>
+              <button id="cancel-ocr" type="button">取消识别</button>
+            </div>
+          </div>
+          <label id="scope-field" hidden>应用到
             <select id="scope">
               <option value="all">全部页面</option>
               <option value="current">当前页</option>
@@ -48,7 +61,7 @@
           <label id="range-field" hidden>页码范围
             <input id="range" type="text" maxlength="500" placeholder="例如 1,3-5" autocomplete="off">
           </label>
-          <div id="text-fields">
+          <div id="text-fields" hidden>
             <label><span id="text-label">水印文字</span><input id="text" type="text" maxlength="400" autocomplete="off" placeholder="例如：内部资料"></label>
             <div class="pair">
               <label>位置<select id="position">
@@ -60,7 +73,7 @@
             </div>
             <p class="note" id="point-hint" hidden></p>
           </div>
-          <div id="watermark-fields" class="pair">
+          <div id="watermark-fields" class="pair" hidden>
             <label>角度（°）<input id="angle" type="number" min="-180" max="180" step="1" value="45" required></label>
             <label>不透明度（%）<input id="opacity" type="number" min="5" max="100" step="1" value="24" required></label>
           </div>

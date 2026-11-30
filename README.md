@@ -170,15 +170,23 @@ npm.cmd run build:remote-node
 
 在线节点会根据 SSH 账号能看到的远程文件夹补全路径。例如输入 `/home/y` 后，可用方向键和 Enter 选择候选，继续输入 `/` 可查看下一级。离线节点可以用已保存的密码点「浏览目录…」。新建节点先填好 SSH 凭据。首次浏览成功后，继续输入也会出现候选。
 
+### 使用内嵌 SSH 终端
+
+在 Windows 管理窗口打开「远程节点」，选中状态为「已连接」的节点，点「打开 SSH 终端」。终端在同一个窗口的新标签中打开，复用该节点已验证的 SSH 连接。可以输入命令、使用方向键和 `Ctrl+C`，也可以复制选中文字或粘贴命令。切回节点列表会保留会话，关闭终端标签结束该会话。断开节点会结束该节点的所有终端。
+
+命令以配置的 SSH 用户身份运行，权限由远端系统决定。终端入口仅在本机管理窗口提供。Windows 需要 Microsoft Edge WebView2 Evergreen 运行时。[微软运行时下载](https://developer.microsoft.com/microsoft-edge/webview2/)
+
 ## 浏览和编辑文档
 
 ### 编辑 PDF 副本
 
 1. 打开本地或远端 PDF，点击文档标题右侧的「编辑 PDF」。焦点在文档库工具栏时，也可以按 `F2`。阅读模式保留浏览器自带的搜索和打印功能。
-2. 选择文字水印、移除水印、添加文字、旋转或删除页面。页码从 1 开始，可选择当前页、全部或输入范围，例如 `1,3-5`。中文水印可以设置位置、字号、角度和透明度，半透明文字也可显示在扫描件上。「添加文字」支持居中、四角定位，也可在预览页上点选落点。
-3. 点「应用并预览」检查结果。可以继续编辑或撤销上一步。点击「另存副本」，输入文件名并下载 PDF。服务端不会覆盖挂载目录里的本地或远端原件。
+2. 默认进入「编辑正文」。点页面里的文字，在右侧修改原文，或清空以删除。PDF 常把一句话拆成若干文字块，点选时会标出本次修改的范围。
+3. 如果页面把文字绘制成轮廓，拖框完整选中一行。编辑器在本机识别选区并预填文字，可以校正识别结果，也可以直接输入替换内容。框选会移除框内完整的文字和矢量路径，请避开相邻图形。新文字会缩放以适应选区，导出后可以搜索和复制。纯扫描图片支持识别，替换需要可编辑的文字或轮廓。
+4. 点击「应用并预览」，检查字形、位置和相邻文字。可以继续编辑或撤销上一步，再点「另存副本」下载。原 PDF 保留在原位置。
+5. 操作菜单还提供水印、新增文字、旋转和删除页面。可选择当前页、全部页面或页码范围，例如 `1,3-5`。中文水印可设置位置、字号、角度和透明度。
 
-编辑支持 64 MiB 以内的 PDF 和输出副本。移除功能按页识别本工具添加的水印和标准 PDF 水印批注。普通印章、添加的正文文字和扫描图片中的水印有不同的文件结构。扫描图已经合成的水印无法无损移除；第一版的文字编辑是在所选位置新增文字。
+编辑支持 64 MiB 以内的 PDF 和输出副本。带数字签名或加密的文件不支持正文修改。直接点选替换会尽量沿用原来的字体和样式，原字体缺字时可使用随包中文字体。移除水印可识别本工具添加的水印和标准 PDF 水印批注。
 
 ### 文件与标签
 
@@ -240,4 +248,5 @@ npm.cmd run build:remote-node
 
 - [Crossnote](https://github.com/shd101wyy/crossnote) 提供 Markdown 预览、Mermaid 渲染和编辑。
 - [docx-preview](https://github.com/VolodymyrBaydalka/docxjs) 提供浏览器内 DOCX 预览。
-- PDF 编辑视图使用 [Mozilla PDF.js](https://github.com/mozilla/pdf.js) 渲染页面，管理端通过 [pdfcpu](https://github.com/pdfcpu/pdfcpu) 处理 PDF 副本。
+- PDF 编辑器使用 PDF.js 渲染页面、PDFium 替换正文、Tesseract.js 识别选区，水印与页面操作由 pdfcpu 处理。[PDF.js](https://github.com/mozilla/pdf.js) · [PDFium WebAssembly](https://github.com/embedpdf/embed-pdf-viewer/tree/main/packages/pdfium) · [Tesseract.js](https://github.com/naptha/tesseract.js) · [pdfcpu](https://github.com/pdfcpu/pdfcpu)
+- 内嵌 SSH 终端使用 xterm.js 和 Microsoft WebView2。Windows 目录随附 WebView2 SDK 1.0.3719.77 的 WinForms 组件、加载器和许可。[xterm.js](https://github.com/xtermjs/xterm.js) · [WebView2 SDK](https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.3719.77)
