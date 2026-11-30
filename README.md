@@ -179,7 +179,7 @@ npm.cmd run build:remote-node
 
 | 快捷键 | 操作 |
 | --- | --- |
-| `F2` | 在源码和预览间切换，跟随正在阅读或编辑的段落。源码区随文档面板宽度自动换行，每个标签单独记住位置。 |
+| `F2` | 在源码和预览间切换。从 v1.0.9 起，切换时跟随正在阅读或编辑的段落，每个标签单独记住位置。源码区随文档面板宽度自动换行。 |
 | `Ctrl+Z` / `⌘Z` | 在源码编辑区撤销上一步输入。 |
 | `Ctrl+S` / `⌘S` | 保存当前 Markdown。 |
 | `Ctrl+Enter` / `⌘Enter` | 保存 Markdown 并返回预览。编辑时单按 `Enter` 可换行。 |
@@ -219,7 +219,7 @@ npm.cmd run build:remote-node
 `npm test` 检查文件树、预览、SSH 节点和配置迁移，并在 Windows 上测试 DPAPI 密码保存与重连。Go 节点测试可在 `remote-node/` 下运行 `go test ./...`。推送打包相关改动到 `main` 后，Actions 会构建并提供测试用产物。发布正式下载包时按以下步骤操作。
 
 1. 更新 `package.json` 的 `version`，提交并推送到 `main`。
-2. 从包含该版本和发布工作流的提交创建匹配标签，例如 `1.0.8` 对应 `v1.0.8`。从 GitHub 网页或使用个人账号认证的 GitHub CLI 发布 Release。
+2. 从包含该版本和发布工作流的提交创建匹配标签，例如 `1.0.9` 对应 `v1.0.9`。从 GitHub 网页或使用个人账号认证的 GitHub CLI 发布 Release。
 3. GitHub Actions 从标签对应的提交构建和测试 Windows x64、Linux x64、macOS 通用版及 Lite 包，然后把四个下载包附加到该 Release 的 Assets。可在 [Actions](https://github.com/air5005/crossnote-docs-server/actions) 查看进度，或手动运行 `Build portable packages` 验证打包。
 
 公开仓库使用 GitHub 标准托管运行器，构建免费。Actions 中转产物保留 1 天，Release 下载包单独保存。若仓库启用不可变 Release，须在草稿阶段添加附件后再发布。[GitHub Release 管理说明](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository)
