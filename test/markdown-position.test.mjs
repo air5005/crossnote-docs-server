@@ -13,7 +13,7 @@ test('maps a scrolled and soft-wrapped source paragraph in both directions', asy
   const browser = await puppeteer.launch({ executablePath, args: ['--no-sandbox'] });
   t.after(() => browser.close());
   const page = await browser.newPage();
-  const module = await readFile(new URL('../public/markdown-position.mjs', import.meta.url), 'utf8');
+  const module = await readFile(new URL('../public/markdown-editor.mjs', import.meta.url), 'utf8');
   const result = await page.evaluate(async (code) => {
     const { captureSourcePosition, restoreSourcePosition } = await import('data:text/javascript,' + encodeURIComponent(code));
     const source = document.createElement('textarea');

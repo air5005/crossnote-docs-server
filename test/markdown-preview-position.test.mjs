@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createPreviewPosition } from '../public/markdown-preview-position.mjs';
+import { createPreviewPosition } from '../public/markdown-editor.mjs';
 
 // Node has no browser layout. Give the preview measured coordinates in pixels.
 function layout() {
