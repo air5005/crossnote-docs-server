@@ -578,6 +578,7 @@ function closeView(view) {
   const next = ordered[index + 1] ?? ordered[index - 1];
   const restoreFocus = view.tab.contains(document.activeElement);
   view.request.abort();
+  view.sourceEditor?.dispose();
   view.editorObserver?.disconnect();
   viewsByWindow.delete(view.frame.contentWindow);
   openViews.delete(documentKey(view.entry));

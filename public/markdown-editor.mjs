@@ -1,3 +1,6 @@
+import { captureSourcePosition, restoreSourcePosition } from './markdown-position.mjs';
+import { createPreviewPosition } from './markdown-preview-position.mjs';
+
 const activityLabels = { load: '正在打开源码…', preview: '正在预览…', save: '正在保存…', revert: '正在读取原文件…' };
 
 export function createMarkdownEditor({ pane, frame, name, request, active, onChange, onSaved }) {
@@ -7,6 +10,7 @@ export function createMarkdownEditor({ pane, frame, name, request, active, onCha
   source.spellcheck = false;
   source.hidden = true;
   pane.append(source);
+  const previewPosition = createPreviewPosition(frame);
 
   let editing = false;
   let activity = '';
@@ -15,8 +19,14 @@ export function createMarkdownEditor({ pane, frame, name, request, active, onCha
   let draftPreview;
   let saved = false;
   let errorMessage = '';
+  let lineCount;
+  let lastSourceView;
+  let entryView;
+  let entryAnchor;
   const dirty = () => baseline !== undefined && source.value !== baseline;
   source.addEventListener('input', () => {
+    lineCount = undefined;
+    entryView = undefined;
     draftPreview = undefined;
     saved = false;
     onChange();
@@ -47,10 +57,60 @@ export function createMarkdownEditor({ pane, frame, name, request, active, onCha
     if (active()) (edit ? source : frame).focus({ preventScroll: true });
   }
 
+  function documentLines() {
+    if (lineCount === undefined) {
+      const text = source.value;
+      lineCount = 1;
+      for (let i = text.indexOf('\n'); i >= 0; i = text.indexOf('\n', i + 1)) lineCount++;
+    }
+    return lineCount;
+  }
+
+  function sourceView() {
+    return {
+      top: source.scrollTop, left: source.scrollLeft, width: source.clientWidth, height: source.clientHeight,
+      start: source.selectionStart, end: source.selectionEnd, direction: source.selectionDirection,
+    };
+  }
+
+  function showSource() {
+    const reuse = lastSourceView && previewPosition.atRestoredPosition();
+    const anchor = reuse ? lastSourceView.anchor : previewPosition.capture(documentLines());
+    previewPosition.cancel();
+    switchMode(true);
+    if (reuse && source.clientWidth === lastSourceView.width && source.clientHeight === lastSourceView.height) {
+      source.scrollTop = lastSourceView.top;
+      source.scrollLeft = lastSourceView.left;
+    } else if (anchor) {
+      restoreSourcePosition(source, anchor);
+      if (reuse) source.setSelectionRange(lastSourceView.start, lastSourceView.end, lastSourceView.direction);
+    } else if (!lastSourceView) {
+      source.setSelectionRange(0, 0);
+      source.scrollTop = 0;
+    }
+    entryAnchor = anchor;
+    entryView = sourceView();
+  }
+
+  function showPreview() {
+    const view = sourceView();
+    // A round trip without navigation should keep even a selection inside a wrapped line.
+    const stayed = entryAnchor && entryView && Object.keys(view).every(key => view[key] === entryView[key]);
+    const anchor = stayed ? entryAnchor : captureSourcePosition(source);
+    lastSourceView = { ...view, anchor };
+    switchMode(false);
+    if (anchor) previewPosition.restore(anchor, documentLines());
+  }
+
   async function loadDisk() {
     const result = await request();
     const text = result.text.replace(/\r\n?/g, '\n');
-    if (source.value !== text) source.value = text;
+    if (source.value !== text) {
+      source.value = text;
+      lineCount = undefined;
+      lastSourceView = undefined;
+      entryView = undefined;
+    }
     baseline = text;
     revision = result.revision;
     draftPreview = undefined;
@@ -60,7 +120,7 @@ export function createMarkdownEditor({ pane, frame, name, request, active, onCha
     if (editing) return;
     return run('load', async () => {
       if (!dirty()) await loadDisk();
-      switchMode(true);
+      showSource();
     });
   }
 
@@ -68,7 +128,7 @@ export function createMarkdownEditor({ pane, frame, name, request, active, onCha
     if (!editing) return;
     return run('preview', async () => {
       if (dirty() && !draftPreview) draftPreview = await request({ command: 'previewDraft', text: source.value });
-      switchMode(false);
+      showPreview();
     });
   }
 
@@ -81,7 +141,7 @@ export function createMarkdownEditor({ pane, frame, name, request, active, onCha
       revision = result.revision;
       saved = !dirty();
       onSaved(text);
-      if (andPreview && saved) switchMode(false);
+      if (andPreview && saved && editing) showPreview();
     });
   }
 
@@ -103,6 +163,6 @@ export function createMarkdownEditor({ pane, frame, name, request, active, onCha
     get dirty() { return dirty(); },
     get saved() { return saved; },
     get previewUpdate() { return !editing && dirty() ? draftPreview : undefined; },
-    edit, preview, save, revert,
+    edit, preview, save, revert, dispose: () => previewPosition.dispose(),
   };
 }

@@ -76,10 +76,12 @@ test('serves mixed documents and bridges the native Crossnote preview and editor
   assert.match(home, /id="open-file-search"/);
   assert.match(home, /id="document-tabs"/);
   assert.match(home, /src="\/search\.mjs"/);
-  const searchModule = await get('/search.mjs');
-  assert.equal(searchModule.status, 200);
-  assert.match(searchModule.headers.get('content-type'), /^text\/javascript/);
-  await searchModule.body.cancel();
+  for (const pathname of ['/search.mjs', '/markdown-position.mjs', '/markdown-preview-position.mjs']) {
+    const module = await get(pathname);
+    assert.equal(module.status, 200, pathname);
+    assert.match(module.headers.get('content-type'), /^text\/javascript/);
+    await module.body.cancel();
+  }
 
   const listing = await (await get('/api/tree')).json();
   assert.deepEqual(listing.entries.map(({ name, type }) => [name, type]), [

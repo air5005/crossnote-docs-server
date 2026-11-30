@@ -2,8 +2,29 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createMarkdownEditor } from '../public/markdown-editor.mjs';
 
+test('opens at the start when F2 is pressed before the first preview renders', async () => {
+  const source = Object.assign(new EventTarget(), {
+    value: '', selectionStart: 0, selectionEnd: 0, scrollTop: 0, setAttribute() {},
+    setSelectionRange(start, end) { this.selectionStart = start; this.selectionEnd = end; },
+  });
+  // Assigning a new textarea value moves the browser's caret to its end.
+  let value = '';
+  Object.defineProperty(source, 'value', {
+    get: () => value,
+    set(text) { value = text; this.setSelectionRange(text.length, text.length); },
+  });
+  const pane = { ownerDocument: { createElement: () => source }, append() {} };
+  const editor = createMarkdownEditor({
+    pane, frame: {}, name: 'long.md', active: () => false, onChange() {}, onSaved() {},
+    request: async () => ({ text: 'first\nsecond\nthird', revision: 'first' }),
+  });
+  await editor.edit();
+  assert.equal(editor.editing, true);
+  assert.equal(source.selectionEnd, 0);
+});
+
 test('keeps typing during a save and previews the newer draft with the next revision', async () => {
-  const textarea = Object.assign(new EventTarget(), { value: '', setAttribute() {} });
+  const textarea = Object.assign(new EventTarget(), { value: '', setAttribute() {}, setSelectionRange() {} });
   const pane = { ownerDocument: { createElement: () => textarea }, append() {} };
   const pending = Promise.withResolvers();
   const requests = [];

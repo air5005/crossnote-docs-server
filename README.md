@@ -179,7 +179,7 @@ npm.cmd run build:remote-node
 
 | 快捷键 | 操作 |
 | --- | --- |
-| `F2` | 切换本地 Markdown 的源码编辑和预览。 |
+| `F2` | 在源码和预览间切换，跟随正在阅读或编辑的段落。源码区随文档面板宽度自动换行，每个标签单独记住位置。 |
 | `Ctrl+Z` / `⌘Z` | 在源码编辑区撤销上一步输入。 |
 | `Ctrl+S` / `⌘S` | 保存当前 Markdown。 |
 | `Ctrl+Enter` / `⌘Enter` | 保存 Markdown 并返回预览。编辑时单按 `Enter` 可换行。 |

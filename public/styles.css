@@ -97,7 +97,7 @@ button:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--focus)
 .markdown-revert { color: var(--muted); background: transparent; }
 .markdown-revert:hover { background: #f3f5f2; }
 .document-tab[data-dirty="true"] .document-tab-label::after { content: ''; flex: 0 0 6px; height: 6px; border-radius: 50%; background: #b77129; }
-.markdown-source { flex: 1; width: 100%; min-height: 0; min-width: 0; resize: none; border: 0; padding: clamp(18px, 3vw, 44px) max(20px, calc((100% - 88ch) / 2)); background: #fbfcfa; color: #24382f; font: 15px/1.75 'Cascadia Code', Consolas, monospace; tab-size: 4; caret-color: var(--primary); }
+.markdown-source { flex: 1; width: 100%; min-height: 0; min-width: 0; resize: none; border: 0; padding: clamp(12px, 2%, 24px); background: #fbfcfa; color: #24382f; font: 15px/1.75 'Cascadia Code', Consolas, monospace; tab-size: 4; caret-color: var(--primary); }
 .markdown-source:focus { outline: none; box-shadow: inset 3px 0 0 #8dbdaa; }
 .view { position: relative; flex: 1 1 auto; display: flex; min-height: 0; }
 .view:empty { display: none; }
