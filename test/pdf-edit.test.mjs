@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
@@ -8,7 +8,7 @@ import test from 'node:test';
 import { createDocumentServer } from '../src/server.mjs';
 
 test('edits and reopens PDF copies without writing back to the library', async (t) => {
-  const directory = await mkdtemp(path.join(os.tmpdir(), 'crossnote-test-pdf-'));
+  const directory = await realpath(await mkdtemp(path.join(os.tmpdir(), 'crossnote-test-pdf-')));
   const original = await readFile(new URL('../scripts/fixtures/two-pages.pdf', import.meta.url));
   const filename = path.join(directory, '原稿.pdf');
   await writeFile(filename, original);
