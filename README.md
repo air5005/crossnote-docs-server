@@ -16,7 +16,7 @@
 | 文件类型 | 浏览器中的操作与限制 |
 | --- | --- |
 | Markdown（`.md`、`.markdown`、`.mdx`） | 本地文件使用 Crossnote，支持 Mermaid、标题目录、相对路径图片和编辑保存。远端文件支持只读 Markdown、表格、标题链接和位图附件，Mermaid 以代码块显示。 |
-| PDF（`.pdf`） | 使用浏览器自带的查看器阅读，或在同一标签页编辑副本。支持中文文字水印、移除可识别水印、添加文字、旋转和删除页面。 |
+| PDF（`.pdf`） | 使用浏览器自带的查看器阅读，或在同一标签页编辑副本。支持点选替换或删除正文、添加文字、增删可识别水印，以及旋转和删除页面。 |
 | Word（`.docx`） | 可切换「适应宽度」和「原始大小」，按标题级别在目录中跳转。字体、复杂表格和分页可能与桌面 Word 有差异。旧版 `.doc` 可先转换为 DOCX 或 PDF。 |
 | Excel（`.xlsx`） | 只读查看工作表和单元格，支持切换工作表、按行和列翻页。文件大小上限为 16 MiB。旧版 `.xls` 可先另存为 XLSX。 |
 | JSON（`.json`） | 可切换格式化、原文和自动换行。单文件预览上限为 16 MiB。 |
@@ -243,7 +243,7 @@ npm.cmd run build:remote-node
 `npm test` 检查文件树、预览、SSH 节点和配置迁移，并在 Windows 上测试 DPAPI 密码保存与重连。Go 节点测试可在 `remote-node/` 下运行 `go test ./...`。推送打包相关改动到 `main` 后，Actions 会构建并提供测试用产物。发布正式下载包时按以下步骤操作。
 
 1. 更新 `package.json` 的 `version`，提交并推送到 `main`。
-2. 从包含该版本和发布工作流的提交创建匹配标签，例如 `1.0.9` 对应 `v1.0.9`。从 GitHub 网页或使用个人账号认证的 GitHub CLI 发布 Release。
+2. 从包含该版本和发布工作流的提交创建匹配标签，例如 `1.0.10` 对应 `v1.0.10`。从 GitHub 网页或使用个人账号认证的 GitHub CLI 发布 Release。
 3. GitHub Actions 从标签对应的提交构建和测试 Windows x64、Linux x64、macOS 通用版及 Lite 包，然后把四个下载包附加到该 Release 的 Assets。可在 [Actions](https://github.com/air5005/crossnote-docs-server/actions) 查看进度，或手动运行 `Build portable packages` 验证打包。
 
 公开仓库使用 GitHub 标准托管运行器，构建免费。Actions 中转产物保留 1 天，Release 下载包单独保存。若仓库启用不可变 Release，须在草稿阶段添加附件后再发布。[GitHub Release 管理说明](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository)
