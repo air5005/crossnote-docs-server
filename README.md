@@ -154,6 +154,8 @@ npm.cmd run build:remote-node
 
 ### 配置、重连和迁移
 
+如果重连时提示「当前安装缺少对应平台的远程节点程序」或提示补齐某个文件，请从同版本 Windows 便携包或 Lite 包中，将 `runtime/remote-node` 整个目录复制到 `CrossnoteDocs.exe` 同级的 `runtime` 目录下。例如 Linux x64 对应 `runtime/remote-node/linux-x64/crossnote-node`。旧版请在主窗口先点「停止服务」再点「启动服务」，然后选中原节点点「重新连接」。从源码运行时，可在项目根目录执行 `npm.cmd run build:remote-node` 补齐 `dist/remote-node`。
+
 连接成功后，节点自动写入主窗口「配置文件」所指 YAML 的 `remoteNodes` 列表。`host`、`port`、`username` 和 `fingerprint` 记录 SSH 连接信息，`roots` 记录各挂载的路径和标识。`passwordEncrypted` 保存 Windows DPAPI 为当前用户加密的密码。
 
 | 密码框旁的提示 | 如何操作 |

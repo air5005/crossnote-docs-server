@@ -18,6 +18,8 @@ const platformNames = new Map([
   ['Linux x86_64', 'linux-x64'], ['Linux aarch64', 'linux-arm64'], ['Linux arm64', 'linux-arm64'],
   ['Darwin x86_64', 'macos-x64'], ['Darwin arm64', 'macos-arm64'],
 ]);
+const defaultBinaryDirectories = ['runtime', 'dist'].map((folder) =>
+  path.resolve(import.meta.dirname, '..', folder, 'remote-node'));
 
 function remoteError(code, message, status = 502, extra) {
   return Object.assign(new Error(message), { code, status }, extra);
@@ -272,19 +274,28 @@ async function commandOutput(client, command) {
   });
 }
 
-async function packagedBinary(binariesDirectory, platform, signal) {
+async function packagedBinary(directories, platform, signal) {
   const relative = platformNames.get(platform);
   if (!relative) throw remoteError('SSH_PLATFORM_UNSUPPORTED', '远程系统需要 Linux 或 macOS 的 x64 或 ARM64 版本', 422);
-  if (!binariesDirectory) throw remoteError('REMOTE_AGENT_MISSING', '当前安装缺少对应平台的远程节点程序', 503);
-  const file = path.join(binariesDirectory, relative, 'crossnote-node');
-  try {
-    const entry = await stat(file);
-    if (!entry.isFile() || entry.size === 0 || entry.size > 64 * 1024 * 1024) throw new Error();
-    return await readFile(file, { signal });
-  } catch {
-    signal.throwIfAborted();
-    throw remoteError('REMOTE_AGENT_MISSING', '当前安装缺少对应平台的远程节点程序', 503);
+  let problem;
+  for (const directory of directories) {
+    const file = path.join(directory, relative, 'crossnote-node');
+    try {
+      const entry = await stat(file);
+      if (entry.isFile() && entry.size > 0 && entry.size <= 64 * 1024 * 1024) {
+        return await readFile(file, { signal });
+      }
+      problem ??= remoteError('REMOTE_AGENT_INVALID', '节点程序文件无效，请从安装包恢复 ' + file, 503);
+    } catch (error) {
+      signal.throwIfAborted();
+      if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') {
+        problem ??= remoteError('REMOTE_AGENT_UNREADABLE', '无法读取节点程序，请检查 ' + file, 503);
+      }
+    }
   }
+  signal.throwIfAborted();
+  throw problem ?? remoteError('REMOTE_AGENT_MISSING',
+    `请从安装包补齐 runtime/remote-node/${relative}/crossnote-node，然后重新连接。`, 503);
 }
 
 async function uploadBinary(client, binary, destination) {
@@ -563,10 +574,10 @@ async function verifyAgent(session, signal) {
   }
 }
 
-async function startAgent(session, roots, binariesDirectory, signal) {
+async function startAgent(session, roots, binaryDirectories, signal) {
   const { client } = session;
   const platform = await commandOutput(client, 'LC_ALL=C uname -sm');
-  const binary = await packagedBinary(binariesDirectory, platform, signal);
+  const binary = await packagedBinary(binaryDirectories, platform, signal);
   // Only an application-generated hex UUID appears in the shell commands. Paths supplied by
   // the user go into the helper's JSON input and never become part of a command.
   const leaf = '.crossnote-node-' + randomUUID();
@@ -599,10 +610,11 @@ async function startAgent(session, roots, binariesDirectory, signal) {
 }
 
 export async function createRemoteRegistry({
-  configPath, binariesDirectory, passwordCodec = { protect: protectPassword, unprotect: unprotectPassword },
+  configPath, binariesDirectory, binaryDirectories = binariesDirectory ? [binariesDirectory] : defaultBinaryDirectories,
+  passwordCodec = { protect: protectPassword, unprotect: unprotectPassword },
 } = {}) {
   const file = configPath ? path.resolve(configPath) : null;
-  if (binariesDirectory) binariesDirectory = path.resolve(binariesDirectory);
+  const binarySearchPaths = binaryDirectories.map((directory) => path.resolve(directory));
   let storedRows = file ? await loadRemoteRows(file) : undefined;
   let profiles = parseProfiles(storedRows ?? []);
   const sessions = new Map();
@@ -792,7 +804,7 @@ export async function createRemoteRegistry({
         try {
           signal.throwIfAborted();
           const fingerprint = await connectSSH(session, profile, password, hostPin(profile) ?? confirmation);
-          await startAgent(session, roots, binariesDirectory, signal);
+          await startAgent(session, roots, binarySearchPaths, signal);
           const record = { ...profile, fingerprint, roots };
           if (file && typed) {
             const verified = passwordBuffer(typed);

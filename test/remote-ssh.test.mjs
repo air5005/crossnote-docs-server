@@ -229,6 +229,40 @@ async function testSSH(port = 0) {
   };
 }
 
+test('deployment resolves the detected platform again after a missing helper is restored', { timeout: 25_000 }, async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'crossnote-repair-'));
+  const portable = path.join(root, 'runtime', 'remote-node');
+  const built = path.join(root, 'dist', 'remote-node');
+  await mkdir(path.join(portable, 'macos-arm64'), { recursive: true });
+  const server = await testSSH();
+  const registry = await createRemoteRegistry({
+    configPath: path.join(root, 'config.yaml'), binaryDirectories: [portable, built], passwordCodec: testPasswordCodec(),
+  });
+  t.after(async () => {
+    await registry.close();
+    await server.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  const connection = { ...source, port: server.port, fingerprint: server.fingerprint };
+  await assert.rejects(registry.deploy(connection), { code: 'REMOTE_AGENT_MISSING',
+    message: /runtime\/remote-node\/linux-x64\/crossnote-node/ });
+  const target = path.join(built, 'linux-x64', 'crossnote-node');
+  await mkdir(path.dirname(target), { recursive: true });
+  await writeFile(target, '');
+  await assert.rejects(registry.deploy(connection), { code: 'REMOTE_AGENT_INVALID' });
+  await writeFile(target, bundle);
+  await registry.deploy(connection);
+  const [profile] = registry.list();
+  assert.equal(profile.online, true);
+  await registry.disconnect(profile.id);
+  await rm(target);
+  const repaired = path.join(portable, 'linux-x64', 'crossnote-node');
+  await mkdir(path.dirname(repaired), { recursive: true });
+  await writeFile(repaired, bundle);
+  await registry.deploy({ id: profile.id });
+  assert.equal(registry.list()[0].online, true);
+});
+
 test('a web shell requires SSH login or a private browser grant and stays independent of document mounts', { timeout: 25_000 }, async (t) => {
   const binariesDirectory = await mkdtemp(path.join(os.tmpdir(), 'crossnote-terminal-'));
   const platform = path.join(binariesDirectory, 'linux-x64');

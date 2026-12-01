@@ -1,5 +1,4 @@
 import { once } from 'node:events';
-import { existsSync } from 'node:fs';
 import { readdir, realpath } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
@@ -44,11 +43,6 @@ async function handleManagerLine(line, remoteRegistry, launchLibrary) {
     reply.fingerprint = error.fingerprint;
   }
   console.log(JSON.stringify(reply));
-}
-
-function binariesDirectory() {
-  const portable = fileURLToPath(new URL('../runtime/remote-node/', import.meta.url));
-  return existsSync(portable) ? portable : fileURLToPath(new URL('../dist/remote-node/', import.meta.url));
 }
 
 async function main() {
@@ -133,7 +127,6 @@ async function main() {
       try {
         remoteRegistry = await createRemoteRegistry({
           configPath: values.config && path.resolve(values.config),
-          binariesDirectory: binariesDirectory(),
         });
       } catch {
         console.error('远端节点配置无法加载。请检查所选 YAML 的 remoteNodes 配置、旧版节点文件及其读写权限。');

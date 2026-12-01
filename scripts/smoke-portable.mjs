@@ -20,6 +20,20 @@ if (windows) {
   const peOffset = launcher.readUInt32LE(0x3c);
   assert.equal(launcher.readUInt32LE(peOffset), 0x4550, 'Windows launcher must be a PE executable');
   assert.equal(launcher.readUInt16LE(peOffset + 92), 2, 'Launcher must use the Windows GUI subsystem');
+  for (const [platform, machine] of Object.entries({
+    'linux-x64': 62, 'linux-arm64': 183, 'macos-x64': 0x01000007, 'macos-arm64': 0x0100000c,
+  })) {
+    const file = path.join(root, 'runtime', 'remote-node', platform, 'crossnote-node');
+    const binary = await readFile(file);
+    assert.ok(binary.length >= 64 && binary.length <= 64 * 1024 * 1024, `Invalid helper size: ${file}`);
+    if (platform.startsWith('linux-')) {
+      assert.equal(binary.subarray(0, 6).toString('hex'), '7f454c460201', file);
+      assert.equal(binary.readUInt16LE(18), machine, file);
+    } else {
+      assert.equal(binary.readUInt32LE(0), 0xfeedfacf, file);
+      assert.equal(binary.readUInt32LE(4), machine, file);
+    }
+  }
   for (const file of ['windows/remote-manager.ps1', 'windows/config-cli.mjs',
     'public/ssh-terminal.html', 'public/ssh-terminal.mjs', 'public/ssh-authorize.html', 'public/ssh-authorize.mjs',
     'config.example.yaml', 'README.md']) {
