@@ -23,19 +23,23 @@ const (
 )
 
 type rootConfig struct {
-	ID   string `json:"id"`
-	Path string `json:"path"`
+	ID       string `json:"id"`
+	Path     string `json:"path"`
+	Writable bool   `json:"writable,omitempty"`
 }
 
 type rootHandle struct {
-	root    *os.Root
-	users   int
-	retired bool
+	root     *os.Root
+	writable bool
+	users    int
+	retired  bool
 }
 
 type rootRegistry struct {
-	mu    sync.Mutex
-	roots map[string]*rootHandle
+	// A save and a change to the writable mounts must not overlap.
+	writes sync.Mutex
+	mu     sync.Mutex
+	roots  map[string]*rootHandle
 }
 
 func validRootID(id string) bool {
@@ -75,12 +79,14 @@ func openRoots(config []rootConfig) (map[string]*rootHandle, error) {
 			}
 			return closeOnError(fmt.Errorf("cannot open document root %q: %w", entry.ID, err))
 		}
-		opened[entry.ID] = &rootHandle{root: root}
+		opened[entry.ID] = &rootHandle{root: root, writable: entry.Writable}
 	}
 	return opened, nil
 }
 
 func (registry *rootRegistry) replace(next map[string]*rootHandle) bool {
+	registry.writes.Lock()
+	defer registry.writes.Unlock()
 	registry.mu.Lock()
 	defer registry.mu.Unlock()
 	if registry.roots == nil {
@@ -100,38 +106,65 @@ func (registry *rootRegistry) replace(next map[string]*rootHandle) bool {
 }
 
 func (registry *rootRegistry) withRoot(serve func(*os.Root, http.ResponseWriter, *http.Request)) http.HandlerFunc {
-	return func(w http.ResponseWriter, request *http.Request) {
-		query, err := url.ParseQuery(request.URL.RawQuery)
-		if err != nil || len(query["root"]) > 1 {
-			replyError(w, fs.ErrInvalid)
-			return
-		}
-		id := defaultRootID
-		if query.Has("root") {
-			id = query.Get("root")
-		}
-		registry.mu.Lock()
-		handle := registry.roots[id]
-		if handle != nil {
-			handle.users++
-		}
-		registry.mu.Unlock()
-		if handle == nil {
-			replyError(w, fs.ErrNotExist)
-			return
-		}
+	return registry.withMount(false, serve)
+}
 
-		// A removed root stays open until every request with a lease ends.
-		defer func() {
-			registry.mu.Lock()
-			defer registry.mu.Unlock()
-			handle.users--
-			if handle.retired && handle.users == 0 {
-				handle.root.Close()
-			}
-		}()
-		serve(handle.root, w, request)
+func (registry *rootRegistry) withMount(writable bool, serve func(*os.Root, http.ResponseWriter, *http.Request)) http.HandlerFunc {
+	return func(w http.ResponseWriter, request *http.Request) {
+		root, release, err := registry.acquireRoot(request, writable)
+		if err != nil {
+			replyError(w, err)
+			return
+		}
+		defer release()
+		serve(root, w, request)
 	}
+}
+
+func (registry *rootRegistry) acquireRoot(request *http.Request, writable bool) (*os.Root, func(), error) {
+	query, err := url.ParseQuery(request.URL.RawQuery)
+	if err != nil || len(query["root"]) > 1 {
+		return nil, nil, fs.ErrInvalid
+	}
+	id := defaultRootID
+	if query.Has("root") {
+		id = query.Get("root")
+	}
+	registry.mu.Lock()
+	handle := registry.roots[id]
+	if handle == nil {
+		registry.mu.Unlock()
+		return nil, nil, fs.ErrNotExist
+	}
+	if writable && !handle.writable {
+		registry.mu.Unlock()
+		return nil, nil, fs.ErrPermission
+	}
+	handle.users++
+	registry.mu.Unlock()
+
+	// A removed root stays open until every request with a lease ends.
+	return handle.root, func() {
+		registry.mu.Lock()
+		defer registry.mu.Unlock()
+		handle.users--
+		if handle.retired && handle.users == 0 {
+			handle.root.Close()
+		}
+	}, nil
+}
+
+// A root handle stays open even if the configured directory is moved elsewhere.
+func verifyRootLocation(root *os.Root) error {
+	opened, err := root.Stat(".")
+	if err != nil {
+		return err
+	}
+	active, err := os.Stat(root.Name())
+	if err != nil || !os.SameFile(opened, active) {
+		return errFileConflict
+	}
+	return nil
 }
 
 type rootUpdate struct {

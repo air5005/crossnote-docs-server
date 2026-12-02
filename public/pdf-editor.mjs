@@ -1,12 +1,16 @@
 const $ = id => document.getElementById(id);
 const query = new URLSearchParams(location.search);
 const basename = (query.get('path') || '文档.pdf').split(/[\\/]/).pop();
+const writeback = query.get('writeback') === '1' && query.get('root')?.startsWith('remote:') && !!crypto.subtle;
+query.delete('writeback');
 const maxBytes = 64 * 1024 * 1024;
 const controller = new AbortController();
 const { signal } = controller;
 let pdfjs;
 let current;
 let previous;
+let remoteRevision;
+let remoteVersion;
 let doc;
 let number = 1;
 let busy = true;
@@ -49,7 +53,7 @@ function clearTextSelection() {
   $('body-hint').textContent = '正在查找可编辑文字…';
 }
 
-const dirty = () => pending || Boolean(current && !current.original && !current.downloaded);
+const dirty = () => pending || Boolean(current && (writeback ? current !== remoteVersion : !current.original && !current.downloaded));
 function notify(type, fields = {}) {
   if (parent !== window) parent.postMessage({ type, ...fields }, location.origin);
 }
@@ -67,6 +71,7 @@ function refresh() {
   $('page').max = current?.info.pageCount ?? 1;
   $('total').textContent = current?.info.pageCount ?? '—';
   $('save').disabled = disabled || current.original || pending;
+  $('save-back').disabled = disabled || !remoteRevision || current === remoteVersion || pending;
   $('revert').disabled = disabled || !previous;
   const remove = $('tool').value === 'removeWatermark';
   $('apply').disabled = disabled || (editingBody() && !hasBodyDraft() && !regionBounds) || (remove && !current?.info.watermarkPages.length);
@@ -556,7 +561,7 @@ $('edit-form').onsubmit = event => {
       bytes = await pdfBlob(await editRequest('apply', current.blob, operation.op));
     }
     const updated = await inspect(bytes);
-    status('已应用，可继续编辑或另存副本。');
+    status(writeback ? '已应用，可保存到远端或另存副本。' : '已应用，可继续编辑或另存副本。');
     await show(updated, operation?.targetPage ?? number);
     previous = before;
     pending = false;
@@ -576,9 +581,37 @@ function saveDialog() {
   $('filename').focus();
   $('filename').select();
 }
+function saveBack() {
+  if (!writeback || busy || !current || !remoteRevision || current === remoteVersion) return;
+  if (pending) { status('请先应用当前设置，再保存到远端。'); return; }
+  void work('正在保存到远端…', async () => {
+    const target = new URLSearchParams({
+      root: query.get('root'), path: query.get('path'), revision: remoteRevision,
+    });
+    const result = await fetch('/api/remote-file?' + target, {
+      method: 'POST', headers: { 'Content-Type': 'application/octet-stream' },
+      body: current.blob, signal, cache: 'no-store',
+    });
+    const saved = await result.json().catch(() => null);
+    if (!result.ok) throw new Error(saved?.error || `保存到远端失败（HTTP ${result.status}）`);
+    if (typeof saved?.revision !== 'string' || !/^[0-9a-f]{64}$/.test(saved.revision) || saved.size !== current.blob.size) {
+      throw new Error('远端节点返回的保存结果无效。');
+    }
+    remoteRevision = saved.revision;
+    remoteVersion = current;
+    status('已保存到远端。');
+    notify('pdf-editor-saved');
+  });
+}
 $('filename').value = basename.replace(/\.pdf$/i, '').replace(/[<>:"/\\|?*\x00-\x1f]/g, '_') + '-编辑.pdf';
 $('filename').oninput = () => $('filename').setCustomValidity('');
 $('save').onclick = saveDialog;
+$('save-back').onclick = saveBack;
+if (writeback) {
+  $('save-back').hidden = false;
+  $('save').classList.remove('primary');
+  $('save').title = '下载修改后的 PDF 副本';
+}
 $('cancel').onclick = () => $('save-dialog').close();
 $('save-form').onsubmit = event => {
   event.preventDefault();
@@ -601,7 +634,7 @@ $('save-form').onsubmit = event => {
   refresh();
 };
 function requestClose() {
-  if (dirty() && !confirm('有尚未导出的 PDF 修改。放弃修改并返回阅读？')) return;
+  if (dirty() && !confirm('PDF 有未保存的修改。放弃修改并返回阅读？')) return;
   if (parent !== window) notify('pdf-editor-close');
   else location.replace('/view/pdf?' + query + location.hash);
 }
@@ -614,7 +647,9 @@ window.addEventListener('keydown', event => {
   if (event.key === 'F2' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
     event.preventDefault(); if (!$('save-dialog').open) requestClose();
   } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
-    event.preventDefault(); saveDialog();
+    event.preventDefault();
+    if (writeback && !$('save-dialog').open) saveBack();
+    else saveDialog();
   }
 });
 const resize = new ResizeObserver(() => {
@@ -632,6 +667,11 @@ async function start() {
     const bytes = await pdfBlob(await fetch('/view/pdf?' + query, { signal, cache: 'no-store' }));
     const version = await inspect(bytes);
     version.original = true;
+    if (writeback) {
+      const digest = await crypto.subtle.digest('SHA-256', await bytes.arrayBuffer());
+      remoteRevision = Array.from(new Uint8Array(digest), n => n.toString(16).padStart(2, '0')).join('');
+      remoteVersion = version;
+    }
     status('');
     const hashPage = Number(new URLSearchParams(location.hash.slice(1)).get('page'));
     const target = Number.isSafeInteger(hashPage) && hashPage > 0 ? hashPage : 1;

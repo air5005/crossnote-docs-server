@@ -100,7 +100,13 @@ func TestReadOnlySource(t *testing.T) {
 	}
 	response = request("GET", "/v1/search?q=chart", "sample-token", "", 200)
 	if err := json.NewDecoder(response.Body).Decode(&listing); err != nil || len(listing.Entries) != 0 {
-		t.Fatalf("image attachments must not be indexed: %#v, %v", listing, err)
+		t.Fatalf("image attachments require explicit file listing support: %#v, %v", listing, err)
+	}
+	response = request("GET", "/v1/search?q=chart&files=1", "sample-token", "", 200)
+	if err := json.NewDecoder(response.Body).Decode(&listing); err != nil || !reflect.DeepEqual(listing.Entries, []entry{
+		{"chart-vector.SVG", "Notes/chart-vector.SVG", "file"}, {"chart.PNG", "Notes/chart.PNG", "file"},
+	}) {
+		t.Fatalf("image attachments must be listed as ordinary files: %#v, %v", listing, err)
 	}
 	outside := filepath.Join(t.TempDir(), "outside.md")
 	if err := os.WriteFile(outside, []byte("outside"), 0600); err != nil {

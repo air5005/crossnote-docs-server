@@ -1,0 +1,68 @@
+:root {
+  color: #20362f;
+  background: #f4f8f5;
+  color-scheme: light;
+  font: 14px/1.45 "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
+}
+
+body { margin: 0; }
+[hidden] { display: none !important; }
+button, select, input, textarea { font: inherit; color: inherit; }
+button, select, input, textarea {
+  border: 1px solid #bbcfc4;
+  border-radius: 6px;
+  background: #fff;
+  box-sizing: border-box;
+}
+button, select, input { min-height: 34px; padding: 4px 9px; }
+button { cursor: pointer; }
+button:disabled { cursor: default; opacity: .55; }
+:focus-visible { outline: 2px solid #168164; outline-offset: 2px; }
+kbd { margin-left: 3px; font-size: .85em; }
+
+.toolbar, .sheet-controls, .cell-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; }
+.toolbar {
+  position: sticky;
+  z-index: 1;
+  top: 0;
+  padding: 10px clamp(12px, 3vw, 28px);
+  border-bottom: 1px solid #d5e2d9;
+  background: #f9fcfa;
+}
+.primary { color: #fff; background: #12634f; border-color: #12634f; }
+#office-status { flex: 1 1 180px; }
+#office-status[data-error="true"] { color: #a33429; }
+
+main { padding: 12px clamp(12px, 3vw, 28px) 24px; }
+.note { margin: 0 0 10px; color: #4b6258; }
+.paragraph { display: block; margin-bottom: 10px; }
+.paragraph span { display: block; margin-bottom: 4px; color: #4b6258; }
+.paragraph textarea { display: block; width: 100%; min-height: 42px; padding: 7px 9px; resize: vertical; }
+.paragraph textarea:read-only { background: #edf2ef; }
+
+.sheet-controls, .cell-controls { margin-bottom: 10px; }
+.sheet-controls label, .cell-controls label { display: flex; align-items: center; gap: 6px; }
+.sheet-controls select { max-width: min(45vw, 300px); }
+#office-address { width: 7em; }
+.cell-controls label:nth-child(2) { flex: 1 1 230px; }
+#office-cell-value { flex: 1; min-width: 9em; }
+#office-cell-note { margin: 0; }
+.sheet-scroll { max-height: calc(100vh - 158px); overflow: auto; border: 1px solid #d5e2d9; background: #fff; }
+table { min-width: 100%; border-collapse: collapse; }
+td, th { border: 1px solid #d5e2d9; padding: 0; text-align: left; }
+th { background: #edf4ef; padding: 4px 9px; }
+td button {
+  display: block;
+  width: 100%;
+  min-width: 92px;
+  max-width: 220px;
+  border: 0;
+  border-radius: 0;
+  padding: 4px 8px;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+td button[aria-pressed="true"] { background: #d6eee2; box-shadow: inset 0 0 0 2px #168164; }
+td button[data-changed="true"] { font-weight: 600; }

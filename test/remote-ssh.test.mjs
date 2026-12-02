@@ -6,6 +6,7 @@ import { createServer, get } from 'node:http';
 import { connect } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { Readable } from 'node:stream';
 import { test } from 'node:test';
 import ssh2 from 'ssh2';
 import WebSocket from 'ws';
@@ -46,9 +47,40 @@ async function testSSH(port = 0) {
     const config = configs.get(request.headers.authorization);
     if (!config) return response.writeHead(401).end();
     const url = new URL(request.url, 'http://localhost');
-    if (url.pathname === '/v1/info') return response.end(JSON.stringify({ protocol: 1, multiRoot: !trace.legacy }));
+    if (url.pathname === '/v1/info') return response.end(JSON.stringify({
+      protocol: 1, multiRoot: !trace.legacy, ...(trace.markdownWrite ? { markdownWrite: true } : {}),
+      ...(trace.fileWrite ? { fileWrite: true } : {}),
+      ...(trace.fileManage ? { fileManage: true } : {}),
+    }));
     const root = config.roots.find((item) => item.id === url.searchParams.get('root'));
     if (!root) return response.writeHead(404).end();
+    if (trace.fileManage && url.pathname === '/v1/archive') {
+      trace.archive = { method: request.method, headers: request.headers, root, path: url.searchParams.get('path') };
+      return response.writeHead(200, { 'content-type': 'application/zip' }).end('ZIP stream');
+    }
+    if (trace.fileManage && ['/v1/rename', '/v1/mkdir'].includes(url.pathname) && root.writable) {
+      trace.management = { method: request.method, headers: request.headers, root, url };
+      return response.writeHead(204).end();
+    }
+    if (url.pathname === '/v1/markdown' && trace.markdownWrite) {
+      if (!root.writable) return response.writeHead(403).end();
+      const chunks = [];
+      request.on('data', (chunk) => chunks.push(chunk));
+      request.once('end', () => {
+        trace.markdown = { method: request.method, headers: request.headers, body: Buffer.concat(chunks), root };
+        response.end('{}');
+      });
+      return;
+    }
+    if (url.pathname === '/v1/file-replace' && trace.fileWrite && root.writable) {
+      const chunks = [];
+      request.on('data', (chunk) => chunks.push(chunk));
+      request.once('end', () => {
+        trace.replacement = { root, headers: request.headers, payload: Buffer.concat(chunks) };
+        response.end('{}');
+      });
+      return;
+    }
     if (url.pathname === '/v1/tree' && url.searchParams.get('path') === '') return response.end(JSON.stringify({ path: root.path }));
     if (url.pathname === '/v1/search' && url.searchParams.get('q') === 'hang') return;
     if (url.pathname === '/v1/file' && url.searchParams.get('path') === 'stream.md') {
@@ -422,10 +454,10 @@ test('pins the host key, forwards read-only HTTP and reuses a YAML-bound passwor
   const [{ id, ...saved }] = registry.list();
   assert.deepEqual(saved, {
     name: source.name, host: source.host, port: server.port, username: source.username, directory: source.directory,
-    directories: [source.directory], roots: [{ id, path: source.directory }],
+    directories: [source.directory], roots: [{ id, path: source.directory, writable: true }],
     fingerprint: server.fingerprint, online: true, hasSavedPassword: true,
   });
-  assert.deepEqual(server.trace.received[0].roots, [{ id, path: source.directory }]);
+  assert.deepEqual(server.trace.received[0].roots, [{ id, path: source.directory, writable: true }]);
   assert.equal(typeof server.trace.received[0].token, 'string');
   assert.ok(server.trace.received[0].token.length >= 32);
   const range = await registry.request(id, '/v1/file?path=note.md', {
@@ -573,6 +605,7 @@ test('migrates roots, applies and rolls back live edits, and lists real SFTP fol
   await registry.setDirectories(id, ['/team/a/docs', source.directory, '/team/b/docs', '/team/b/docs/']);
   const [first, original, last] = registry.list()[0].roots;
   assert.equal(original.id, id);
+  assert.deepEqual([first.writable, original.writable, last.writable], [true, undefined, true]);
   assert.notEqual(first.id, last.id);
   assert.notEqual(registry.mounts()[0].name, registry.mounts()[2].name);
   const tree = await registry.request(last.id, '/v1/tree?root=' + first.id + '&root=other&path=');
@@ -617,3 +650,104 @@ async function text(stream) {
   for await (const chunk of stream) parts.push(chunk);
   return Buffer.concat(parts).toString('utf8');
 }
+
+test('scopes Markdown writes to an enabled mount and a node advertising support', { timeout: 30_000 }, async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'crossnote-ssh-markdown-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const configPath = path.join(root, 'config.yaml');
+  const binariesDirectory = path.join(root, 'agents');
+  await mkdir(path.join(binariesDirectory, 'linux-x64'), { recursive: true });
+  await writeFile(path.join(binariesDirectory, 'linux-x64', 'crossnote-node'), bundle);
+  const server = await testSSH();
+  t.after(() => server.close());
+  const settings = { configPath, binariesDirectory, passwordCodec: testPasswordCodec() };
+  const registry = await createRemoteRegistry(settings);
+  t.after(() => registry.close());
+  const connection = { ...source, port: server.port, fingerprint: server.fingerprint };
+  const endpoint = '/v1/markdown?root=untrusted&path=note.md';
+  const body = Buffer.from(JSON.stringify({ text: '# 草稿', revision: 'a'.repeat(64) }));
+  const post = { method: 'POST', body, headers: { 'content-type': 'text/plain', range: 'bytes=0-1' } };
+
+  await registry.deploy({ ...connection, writableDirectories: [] });
+  const [{ id }] = registry.list();
+  await assert.rejects(registry.request(id, endpoint, post), { status: 403 });
+  await assert.rejects(registry.setDirectories(id, [source.directory], ['/outside']), { status: 400 });
+  await registry.setDirectories(id, [source.directory], [source.directory]);
+  assert.deepEqual(registry.list()[0].roots, [{ id, path: source.directory, writable: true }]);
+  assert.equal(registry.mounts()[0].writable, undefined, 'Old agent cannot advertise edit support');
+  await assert.rejects(registry.request(id, endpoint, post), { status: 503 });
+  assert.equal(parse(await readFile(configPath, 'utf8')).remoteNodes[0].roots[0].writable, true);
+  const loaded = await createRemoteRegistry(settings);
+  t.after(() => loaded.close());
+  assert.equal(loaded.list()[0].roots[0].writable, true);
+
+  server.trace.markdownWrite = true;
+  await registry.deploy({ id });
+  assert.equal(registry.mounts()[0].writable, true);
+  assert.equal(await text(await registry.request(id, endpoint, post)), '{}');
+  assert.equal(server.trace.markdown.method, 'POST');
+  assert.equal(server.trace.markdown.root.id, id);
+  assert.equal(server.trace.markdown.headers['content-type'], 'application/json');
+  assert.equal(server.trace.markdown.headers['content-length'], String(body.length));
+  assert.equal(server.trace.markdown.headers.range, undefined);
+  assert.deepEqual(server.trace.markdown.body, body);
+  await assert.rejects(registry.request(id, '/v1/file?path=note.md', post), { status: 400 });
+  await assert.rejects(registry.request(id, endpoint, { method: 'GET', body }), { status: 400 });
+
+  const fileEndpoint = '/v1/file-replace?root=untrusted&path=unknown.bin&revision=' + 'a'.repeat(64);
+  const fileBytes = Buffer.from([253, 0, 1, 255, 0]);
+  const replace = () => ({ method: 'POST', body: Readable.from([fileBytes.subarray(0, 2), fileBytes.subarray(2)]),
+    headers: { 'content-length': String(fileBytes.length), cookie: 'must not be forwarded' } });
+  await assert.rejects(registry.request(id, fileEndpoint, replace()), { status: 503 });
+  server.trace.fileWrite = true;
+  await registry.deploy({ id });
+  assert.equal(registry.mounts()[0].fileWrite, true);
+  const replaced = await registry.request(id, fileEndpoint, replace());
+  assert.equal(replaced.statusCode, 200);
+  await text(replaced);
+  assert.equal(server.trace.replacement.root.id, id);
+  assert.equal(server.trace.replacement.headers['content-type'], 'application/octet-stream');
+  assert.equal(server.trace.replacement.headers['content-length'], String(fileBytes.length));
+  assert.equal(server.trace.replacement.headers.cookie, undefined);
+  assert.deepEqual(server.trace.replacement.payload, fileBytes);
+
+  const archiveRoute = '/v1/archive?root=untrusted&path=nested';
+  const renameRoute = '/v1/rename?root=untrusted&path=nested%2Fnote.md&name=renamed.md';
+  await assert.rejects(registry.request(id, archiveRoute, { transfer: true }), { status: 503 });
+  await assert.rejects(registry.request(id, renameRoute, { method: 'POST' }), { status: 503 });
+  server.trace.fileManage = true;
+  await registry.deploy({ id });
+  assert.equal(registry.mounts()[0].fileManage, true);
+  assert.equal(await text(await registry.request(id, archiveRoute, { transfer: true, headers: { range: 'bytes=1-2' } })), 'ZIP stream');
+  assert.equal(server.trace.archive.root.id, id);
+  assert.equal(server.trace.archive.headers.range, undefined);
+  assert.equal(server.trace.archive.path, 'nested');
+  await assert.rejects(registry.request(id, renameRoute), { status: 400 });
+  await assert.rejects(registry.request(id, renameRoute, { method: 'POST', body }), { status: 400 });
+  const renamed = await registry.request(id, renameRoute, { method: 'POST', headers: { cookie: 'do not forward' } });
+  assert.equal(renamed.statusCode, 204);
+  await text(renamed);
+  assert.equal(server.trace.management.root.id, id);
+  assert.equal(server.trace.management.url.searchParams.get('name'), 'renamed.md');
+  assert.equal(server.trace.management.headers.cookie, undefined);
+  const created = await registry.request(id, '/v1/mkdir?path=nested%2Ffolder', { method: 'POST' });
+  assert.equal(created.statusCode, 204);
+  await text(created);
+  assert.equal(server.trace.management.url.searchParams.get('path'), 'nested/folder');
+
+  await registry.setDirectories(id, [source.directory], []);
+  assert.equal(registry.mounts()[0].writable, undefined);
+  await assert.rejects(registry.request(id, endpoint), { status: 403 });
+  await assert.rejects(registry.request(id, fileEndpoint, replace()), { status: 403 });
+  await assert.rejects(registry.request(id, renameRoute, { method: 'POST' }), { status: 403 });
+  await assert.rejects(registry.request(id, '/v1/mkdir?path=nested%2Ffolder', { method: 'POST' }), { status: 403 });
+  assert.equal(await text(await registry.request(id, archiveRoute, { transfer: true })), 'ZIP stream');
+  await registry.deploy({ id });
+  assert.deepEqual(registry.list()[0].roots, [{ id, path: source.directory }]);
+  await registry.setDirectories(id, ['/new-path']);
+  const [newRoot] = registry.list()[0].roots;
+  assert.notEqual(newRoot.id, id);
+  assert.equal(newRoot.writable, true);
+  await registry.setDirectories(id, ['/new-path', '/explicit-read-only'], ['/new-path']);
+  assert.equal(registry.list()[0].roots[1].writable, undefined);
+});

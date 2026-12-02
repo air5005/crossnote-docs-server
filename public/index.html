@@ -31,8 +31,10 @@
           <button type="button" data-source="local" aria-pressed="false" aria-controls="file-tree">本地</button>
           <button type="button" data-source="remote" aria-pressed="false" aria-controls="file-tree">远端</button>
         </div>
+        <p id="tree-transfer-hint" class="tree-transfer-hint" hidden>拖入远端目录上传 · 拖出文件或目录下载</p>
         <nav id="file-tree" aria-label="文件列表" aria-busy="true"></nav>
         <p id="tree-message" class="tree-message" role="status">正在读取目录…</p>
+        <div id="tree-menu" class="tree-menu" role="menu" popover></div>
       </aside>
       <div id="sidebar-splitter" class="sidebar-splitter" role="separator" aria-label="调整文件目录宽度" aria-controls="folders" aria-orientation="vertical" aria-valuemin="180" aria-valuemax="620" aria-valuenow="286" tabindex="0"></div>
       <main id="reader" class="reader" aria-label="文档查看器">
@@ -43,8 +45,13 @@
             <h1 id="document-name" class="document-name" tabindex="-1"></h1>
           </div>
           <span id="document-format" class="document-format"></span>
+          <div id="remote-file-tools" class="remote-file-tools" role="group" aria-label="远端文件操作" hidden>
+            <button id="office-edit" class="toolbar-button" type="button" aria-keyshortcuts="F2" hidden>编辑文档</button>
+            <a id="remote-file-download" class="toolbar-button" download>下载原文件</a>
+            <button id="remote-file-replace" class="toolbar-button" type="button" hidden>替换文件</button>
+          </div>
           <button id="pdf-edit" class="toolbar-button" type="button" hidden aria-keyshortcuts="F2" title="编辑 PDF 副本（F2）">编辑 PDF</button>
-          <div id="markdown-tools" class="markdown-tools" role="group" aria-label="Markdown 编辑与预览" hidden>
+          <div id="markdown-tools" class="markdown-tools" role="group" aria-label="文本编辑与预览" hidden>
             <span id="markdown-state" class="markdown-state" role="status"></span>
             <div class="markdown-modes" role="group" aria-label="显示模式" title="F2 切换编辑和预览">
               <button id="markdown-preview" type="button" aria-pressed="true">预览 <kbd aria-hidden="true">F2</kbd></button>
@@ -55,6 +62,47 @@
           </div>
         </section>
         <div id="view" class="view"></div>
+        <dialog id="replace-dialog" class="replace-dialog" aria-labelledby="replace-title">
+          <form id="replace-form">
+            <h2 id="replace-title">替换远端文件</h2>
+            <p id="replace-name"></p>
+            <label for="replace-input">选择本机文件</label>
+            <input id="replace-input" type="file" required>
+            <p id="replace-status" role="status" aria-live="polite"></p>
+            <div class="replace-actions">
+              <button id="replace-cancel" class="toolbar-button" type="button">取消</button>
+              <button id="replace-submit" class="markdown-save" type="submit" disabled>替换原文件</button>
+            </div>
+          </form>
+        </dialog>
+        <dialog id="upload-dialog" class="replace-dialog" aria-labelledby="upload-title">
+          <form id="upload-form">
+            <h2 id="upload-title">上传到远端目录</h2>
+            <p id="upload-destination"></p>
+            <label for="upload-input">选择本机文件</label>
+            <input id="upload-input" type="file" multiple required>
+            <p id="upload-status" role="status" aria-live="polite"></p>
+            <progress id="upload-progress" aria-label="当前文件上传进度" hidden></progress>
+            <ul id="upload-errors" class="upload-errors" hidden></ul>
+            <div class="replace-actions">
+              <button id="upload-cancel" class="toolbar-button" type="button">关闭</button>
+              <button id="upload-submit" class="markdown-save" type="submit" disabled>上传</button>
+            </div>
+          </form>
+        </dialog>
+        <dialog id="rename-dialog" class="replace-dialog" aria-labelledby="rename-title">
+          <form id="rename-form">
+            <h2 id="rename-title">重命名</h2>
+            <p id="rename-location"></p>
+            <label for="rename-input">新名称</label>
+            <input id="rename-input" class="rename-input" required autocomplete="off" spellcheck="false">
+            <p id="rename-status" role="status" aria-live="polite"></p>
+            <div class="replace-actions">
+              <button id="rename-cancel" class="toolbar-button" type="button">取消</button>
+              <button id="rename-submit" class="markdown-save" type="submit">保存</button>
+            </div>
+          </form>
+        </dialog>
         <section id="empty-view" class="empty-view">
           <div class="empty-content">
             <div class="empty-intro">

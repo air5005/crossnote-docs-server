@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>Office 编辑</title>
+  <link rel="stylesheet" href="/office-editor.css">
+  <script src="/vendor/jszip.js" defer></script>
+  <script src="/office-editor.mjs" type="module"></script>
+</head>
+<body>
+  <header class="toolbar">
+    <button id="office-close" type="button">返回阅读 <kbd>F2</kbd></button>
+    <output id="office-status" aria-live="polite">正在读取文件…</output>
+    <button id="office-save" class="primary" type="button" title="保存（Ctrl+S / ⌘S）" disabled>保存到远端</button>
+  </header>
+  <main id="office-content" hidden>
+    <section id="office-word" aria-label="Word 正文" hidden>
+      <p class="note">编辑正文和表格中的普通文本。包含字段、链接或嵌入对象的段落仅可阅读。</p>
+      <div id="office-paragraphs"></div>
+    </section>
+    <section id="office-excel" aria-label="Excel 工作表" hidden>
+      <div class="sheet-controls">
+        <label>工作表 <select id="office-sheet"></select></label>
+        <label>单元格 <input id="office-address" type="text" value="A1" maxlength="12" autocomplete="off" spellcheck="false"></label>
+        <button id="office-jump" type="button">定位</button>
+        <button id="office-prev" type="button" title="上一组行" aria-label="上一组行">↑</button>
+        <button id="office-next" type="button" title="下一组行" aria-label="下一组行">↓</button>
+      </div>
+      <div class="cell-controls">
+        <label>类型
+          <select id="office-cell-kind">
+            <option value="text">文本</option>
+            <option value="number">数值</option>
+            <option value="boolean">布尔值</option>
+            <option value="empty">清空</option>
+          </select>
+        </label>
+        <label>内容 <input id="office-cell-value" type="text" maxlength="32767"></label>
+        <span id="office-cell-note" class="note" hidden></span>
+      </div>
+      <div class="sheet-scroll" tabindex="0" aria-label="单元格列表">
+        <table id="office-cell-grid"></table>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

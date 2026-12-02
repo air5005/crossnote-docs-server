@@ -8,6 +8,7 @@ const types = new Map([
   ['.pdf', 'pdf'], ['.docx', 'docx'], ['.xlsx', 'xlsx'], ['.json', 'json'], ['.jsonl', 'jsonl'], ['.xmind', 'xmind'],
 ]);
 export const searchLimit = 100;
+export const maxRemoteFileBytes = 256 * 1024 * 1024;
 const searchScanConcurrency = 16;
 const searchOrder = new Intl.Collator('zh-CN', { numeric: true });
 

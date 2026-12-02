@@ -6,7 +6,7 @@ import { buffer } from 'node:stream/consumers';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import { createSearchIndex, docxType, HttpError, jsonlPreviewRange, listDirectory, pdfType, resolveDocument, searchLimit, sendFile } from './files.mjs';
-import { remoteMounts, serveRemoteDocument } from './remote-documents.mjs';
+import { remoteTextSource, remoteMounts, serveRemoteDocument, serveRemoteFile, serveRemoteFilePreview } from './remote-documents.mjs';
 import { maxSourceBytes, readMarkdownSource, saveMarkdownSource, withMarkdownFile } from './markdown-source.mjs';
 import { createPdfEditHandler } from './pdf-edit.mjs';
 
@@ -31,6 +31,9 @@ const publicFiles = new Map([
   ['/xlsx.html', ['xlsx.html', 'text/html; charset=utf-8']],
   ['/xlsx.mjs', ['xlsx.mjs', 'text/javascript; charset=utf-8']],
   ['/xlsx-worker.js', ['xlsx-worker.js', 'text/javascript; charset=utf-8']],
+  ['/office-editor.html', ['office-editor.html', 'text/html; charset=utf-8']],
+  ['/office-editor.mjs', ['office-editor.mjs', 'text/javascript; charset=utf-8']],
+  ['/office-editor.css', ['office-editor.css', 'text/css; charset=utf-8']],
   ['/formats.html', ['formats.html', 'text/html; charset=utf-8']],
   ['/formats.mjs', ['formats.mjs', 'text/javascript; charset=utf-8']],
   ['/jsonl-reader.mjs', ['jsonl-reader.mjs', 'text/javascript; charset=utf-8']],
@@ -39,7 +42,7 @@ const publicFiles = new Map([
 ]);
 
 const remoteDocumentRoutes = new Set([
-  '/view/markdown', '/view/pdf', '/api/document', '/api/format', '/api/markdown', '/api/remote-image',
+  '/view/markdown', '/view/pdf', '/api/document', '/api/format', '/api/remote-image',
 ]);
 
 const previewFormats = new Map([
@@ -53,6 +56,7 @@ const docxPolicy = [
   "default-src 'none'", "script-src 'self'", "style-src 'self' 'unsafe-inline'",
   'img-src blob: data:', 'font-src blob: data:', "base-uri 'none'", "form-action 'none'",
 ].join('; ');
+const officePolicy = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'self'; form-action 'none'; base-uri 'none'";
 
 export function httpOrigin(address, port) {
   const host = address.includes(':') ? `[${address}]` : address;
@@ -164,8 +168,9 @@ function createMounts(directories) {
   });
 }
 
-function mountEntry(entry, { id, key, name }) {
-  return { ...entry, root: id, rootKey: key, rootName: name };
+function mountEntry(entry, { id, key, name, writable }) {
+  return { ...entry, root: id, rootKey: key, rootName: name,
+    ...(writable && entry.type === 'markdown' ? { writable: true } : {}) };
 }
 
 async function searchMounts(mounts, query, scoped) {
@@ -204,7 +209,8 @@ export function createDocumentServer({ root, roots = [root], configPath, upstrea
     }
     return file;
   }
-  const server = createServer(async (request, response) => {
+  // Transfers use an idle timeout so a steadily moving large file is not cut off.
+  const server = createServer({ requestTimeout: 0, headersTimeout: 60_000 }, async (request, response) => {
     response.setHeader('X-Content-Type-Options', 'nosniff');
     response.setHeader('Referrer-Policy', 'same-origin');
     try {
@@ -222,11 +228,18 @@ export function createDocumentServer({ root, roots = [root], configPath, upstrea
       const read = get || request.method === 'HEAD';
       const controller = new AbortController();
       response.once('close', () => controller.abort());
+      const localBrowser = isLoopback(request.socket.remoteAddress) && isLoopback(request.socket.localAddress);
+      const upload = localBrowser && pathname === '/api/remote-file' && url.searchParams.get('action') === 'upload';
+      if (!upload && (request.headers['content-length'] || request.headers['transfer-encoding'])) {
+        const deadline = setTimeout(() => request.destroy(), 300_000).unref();
+        request.once('end', () => clearTimeout(deadline));
+        response.once('close', () => clearTimeout(deadline));
+      }
       if (get && pathname === '/api/ssh-terminals') {
         response.setHeader('Cache-Control', 'no-store');
         let origin = null;
         let nodes = [];
-        if (getTerminalService && remoteRegistry && isLoopback(request.socket.remoteAddress) && isLoopback(request.socket.localAddress)) {
+        if (getTerminalService && remoteRegistry && localBrowser) {
           nodes = remoteRegistry.list().map(({ id, name, host, port, online }) => ({ id, name, host, port, online }));
           if (nodes.length) origin = (await getTerminalService()).origin;
         }
@@ -239,7 +252,7 @@ export function createDocumentServer({ root, roots = [root], configPath, upstrea
         await editPdf(request, response, url.searchParams.get('command'), controller.signal);
         return;
       }
-      const remote = remoteMounts(remoteRegistry, controller.signal);
+      const remote = remoteMounts(remoteRegistry, controller.signal, localBrowser);
       const allMounts = [...mounts, ...remote];
       const mount = rootId === null ? mounts[0] : byId.get(rootId) ?? remote.find(({ info }) => info.id === rootId);
       if (rootId !== null && !mount) throw new HttpError(404, '文档目录不存在');
@@ -282,6 +295,24 @@ export function createDocumentServer({ root, roots = [root], configPath, upstrea
         const requested = rootId === null ? allMounts : [mount];
         await Promise.all(requested.map(({ search }) => search.refresh()));
         if (!response.destroyed) response.writeHead(204).end();
+        return;
+      }
+      if (mount?.info.remote && (pathname === '/api/markdown' || pathname === '/api/remote-text')) {
+        const markdownFile = pathname === '/api/markdown';
+        if (!mount.info.writable || (!markdownFile && !mount.info.fileWrite) || (!get && request.method !== 'POST')) {
+          throw new HttpError(405, '该远端目录仅支持只读预览');
+        }
+        response.setHeader('Cache-Control', 'no-store');
+        const input = get ? undefined : await readJSON(request);
+        respondJSON(response, 200, await remoteTextSource(mount, relativePath, request.method, input, markdownFile));
+        return;
+      }
+      if (mount?.info.remote && localBrowser && pathname === '/api/remote-file') {
+        await serveRemoteFile(request, response, mount, relativePath, url.searchParams);
+        return;
+      }
+      if (get && mount?.info.remote && mount.info.fileWrite && pathname === '/view/remote-file') {
+        await serveRemoteFilePreview(response, mount, relativePath);
         return;
       }
       if (mount?.info.remote && remoteDocumentRoutes.has(pathname)) {
@@ -374,6 +405,7 @@ export function createDocumentServer({ root, roots = [root], configPath, upstrea
           : [fileURLToPath(new URL(`../public/${publicFile[0]}`, import.meta.url)), publicFile[1]];
         const extra = {};
         if (pathname === '/docx.html') extra['Content-Security-Policy'] = docxPolicy;
+        if (pathname === '/office-editor.html') extra['Content-Security-Policy'] = officePolicy;
         await sendFile(request, response, { absolutePath, info: await stat(absolutePath) }, contentType, extra);
         return;
       }

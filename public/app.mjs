@@ -2,6 +2,8 @@ import { createMarkdownEditor } from './markdown-editor.mjs';
 
 const tree = document.querySelector('#file-tree');
 const treeMessage = document.querySelector('#tree-message');
+const treeMenu = document.querySelector('#tree-menu');
+const transferHint = document.querySelector('#tree-transfer-hint');
 const sourceFilter = document.querySelector('#source-filter');
 const sourceStorageKey = 'crossnote-docs-server.tree-source';
 const status = document.querySelector('#status');
@@ -16,6 +18,28 @@ const documentName = document.querySelector('#document-name');
 const documentLocation = document.querySelector('#document-location');
 const documentFormat = document.querySelector('#document-format');
 const pdfEditButton = document.querySelector('#pdf-edit');
+const remoteFileTools = document.querySelector('#remote-file-tools');
+const officeEditButton = document.querySelector('#office-edit');
+const remoteDownload = document.querySelector('#remote-file-download');
+const remoteReplaceButton = document.querySelector('#remote-file-replace');
+const replaceDialog = document.querySelector('#replace-dialog');
+const replaceForm = document.querySelector('#replace-form');
+const replaceInput = document.querySelector('#replace-input');
+const replaceStatus = document.querySelector('#replace-status');
+const replaceSubmit = document.querySelector('#replace-submit');
+const replaceCancel = document.querySelector('#replace-cancel');
+const uploadDialog = document.querySelector('#upload-dialog');
+const uploadInput = document.querySelector('#upload-input');
+const uploadStatus = document.querySelector('#upload-status');
+const uploadProgress = document.querySelector('#upload-progress');
+const uploadErrors = document.querySelector('#upload-errors');
+const uploadSubmit = document.querySelector('#upload-submit');
+const uploadCancel = document.querySelector('#upload-cancel');
+const renameDialog = document.querySelector('#rename-dialog');
+const renameInput = document.querySelector('#rename-input');
+const renameStatus = document.querySelector('#rename-status');
+const renameSubmit = document.querySelector('#rename-submit');
+const renameCancel = document.querySelector('#rename-cancel');
 const markdownTools = document.querySelector('#markdown-tools');
 const markdownState = document.querySelector('#markdown-state');
 const editButton = document.querySelector('#markdown-edit');
@@ -26,8 +50,10 @@ const emptyView = document.querySelector('#empty-view');
 const recentList = document.querySelector('#recent-documents');
 const recentEmpty = document.querySelector('#recent-empty');
 const viewer = document.querySelector('#view');
-const formats = { markdown: 'Markdown', pdf: 'PDF', docx: 'Word', xlsx: 'Excel', json: 'JSON', jsonl: 'JSONL', xmind: 'XMind' };
-const icons = { directory: '›', markdown: 'MD', pdf: 'PDF', docx: 'W', xlsx: 'XL', json: '{}', jsonl: '{}', xmind: 'XM', terminal: '>_' };
+const formats = { markdown: 'Markdown', pdf: 'PDF', docx: 'Word', xlsx: 'Excel', json: 'JSON', jsonl: 'JSONL', xmind: 'XMind', file: '文件' };
+const icons = { directory: '›', markdown: 'MD', pdf: 'PDF', docx: 'W', xlsx: 'XL', json: '{}', jsonl: '{}', xmind: 'XM', file: 'F', terminal: '>_' };
+const officeTypes = new Set(['docx', 'xlsx']);
+const remoteSourceTypes = new Set(['file', 'json', 'jsonl']);
 const extensions = new Map([
   ['md', 'markdown'], ['markdown', 'markdown'], ['mdx', 'markdown'],
   ['pdf', 'pdf'], ['docx', 'docx'], ['xlsx', 'xlsx'], ['json', 'json'], ['jsonl', 'jsonl'], ['xmind', 'xmind'],
@@ -41,6 +67,11 @@ const treeLoads = new WeakMap();
 const openViews = new Map();
 const viewsByWindow = new Map();
 let current;
+let replacement;
+let upload;
+let rename;
+let menuTrigger;
+let dropTarget;
 let treeRequest;
 let revealRevision = 0;
 let eventsConnected = false;
@@ -68,7 +99,8 @@ function recentEntry(value) {
   const parts = path.split('/');
   if (parts.some((part) => !part || part === '.' || part === '..')) return undefined;
   const name = parts.at(-1);
-  const type = extensions.get(name.includes('.') ? name.split('.').at(-1).toLowerCase() : '');
+  const type = extensions.get(name.includes('.') ? name.split('.').at(-1).toLowerCase() : '') ??
+    ((rootKey ?? root)?.startsWith?.('remote:') ? 'file' : undefined);
   if (!type || (root !== undefined && typeof root !== 'string') ||
       (rootKey !== undefined && typeof rootKey !== 'string')) return undefined;
   return { path, name, type, root, rootKey };
@@ -78,7 +110,10 @@ function resolveEntryRoot(entry) {
   const match = entry.rootKey
     ? roots.find((root) => root.key === entry.rootKey)
     : roots.find((root) => root.id === (entry.root ?? '0'));
-  if (match) return { ...entry, root: match.id, rootName: match.name, rootKey: match.key, remote: match.remote, host: match.host };
+  if (match) {
+    if (entry.type === 'file' && !match.fileWrite) return undefined;
+    return { ...entry, root: match.id, rootName: match.name, rootKey: match.key, remote: match.remote, host: match.host };
+  }
   if (rootMetadataLoaded && !entry.rootKey && !roots.length) return entry;
   return undefined;
 }
@@ -135,6 +170,10 @@ function rememberDocument(entry) {
     : entry.path;
   recentPaths = [recentEntry(stored), ...recentPaths.filter((item) =>
     documentKey(resolveEntryRoot(item) ?? item) !== key)].slice(0, recentLimit);
+  saveRecentDocuments();
+}
+
+function saveRecentDocuments() {
   try {
     localStorage.setItem(recentStorageKey, JSON.stringify(recentPaths.map(({ path, root, rootKey }) =>
       root || rootKey ? { path, root, rootKey } : path)));
@@ -264,10 +303,149 @@ function treeButton(label, type) {
   return button;
 }
 
+function remoteDownloadLink(entry) {
+  const archive = entry.type === 'directory';
+  const link = document.createElement('a');
+  link.href = urlFor('/api/remote-file', entry, { action: archive ? 'archive' : 'download' });
+  link.download = archive ? entry.name.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_') + '.zip' : entry.name;
+  link.textContent = archive ? '下载 ZIP' : '下载';
+  link.setAttribute('aria-label', '下载 ' + entry.name);
+  return link;
+}
+
+function clearDropTarget() {
+  dropTarget?.classList.remove('is-drop-target');
+  dropTarget = undefined;
+}
+
+function isLocalDrag(event) {
+  return event.dataTransfer?.types.includes('Files');
+}
+
+function transferDrop(heading, entry, button, children) {
+  heading.addEventListener('dragover', (event) => {
+    if (!isLocalDrag(event) || uploadDialog.open || renameDialog.open) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'copy';
+    if (heading !== dropTarget) {
+      clearDropTarget();
+      dropTarget = heading;
+      heading.classList.add('is-drop-target');
+    }
+  });
+  heading.addEventListener('dragleave', (event) => {
+    if (dropTarget === heading && !heading.contains(event.relatedTarget)) clearDropTarget();
+  });
+  heading.addEventListener('drop', (event) => {
+    if (!isLocalDrag(event)) return;
+    event.preventDefault();
+    clearDropTarget();
+    const items = [...event.dataTransfer.items].filter(item => item.kind === 'file').map(item => {
+      const source = item.webkitGetAsEntry?.();
+      return source ? { source, name: source.name } : localFileItem(item.getAsFile());
+    }).filter(Boolean);
+    if (!items.length) items.push(...[...event.dataTransfer.files].map(localFileItem));
+    if (!items.length) return;
+    const batch = openUpload(entry, button, children);
+    if (batch) void startUpload(batch, items);
+  });
+}
+
+for (const type of ['dragover', 'drop']) {
+  window.addEventListener(type, (event) => {
+    if (!isLocalDrag(event)) return;
+    if (type === 'drop' || !event.defaultPrevented) clearDropTarget();
+    if (event.defaultPrevented) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'none';
+  });
+}
+
+function addRemoteActions(entry, button, heading, actions) {
+  const trigger = document.createElement('button');
+  trigger.type = 'button';
+  trigger.className = 'tree-action tree-more';
+  trigger.textContent = '⋯';
+  trigger.title = '文件操作';
+  trigger.setAttribute('aria-label', entry.name + ' 的操作');
+  trigger.setAttribute('aria-haspopup', 'menu');
+  trigger.setAttribute('aria-expanded', 'false');
+  trigger.setAttribute('aria-controls', treeMenu.id);
+  heading.append(trigger);
+
+  const openMenu = (event, atPointer = false) => {
+    event.preventDefault();
+    const alreadyOpen = menuTrigger === trigger;
+    treeMenu.hidePopover();
+    if (alreadyOpen && !atPointer) return;
+    const items = actions.map(({ element, run }) => {
+      element.setAttribute('role', 'menuitem');
+      element.tabIndex = -1;
+      element.onclick = () => {
+        treeMenu.hidePopover();
+        trigger.focus({ preventScroll: true });
+        run?.();
+      };
+      return element;
+    });
+    treeMenu.replaceChildren(...items);
+    menuTrigger = trigger;
+    trigger.setAttribute('aria-expanded', 'true');
+    const bounds = trigger.getBoundingClientRect();
+    const x = atPointer && event.clientX ? event.clientX : bounds.right;
+    const y = atPointer && event.clientY ? event.clientY : bounds.bottom + 4;
+    treeMenu.style.left = '0px';
+    treeMenu.style.top = '0px';
+    treeMenu.showPopover();
+    treeMenu.style.left = `${Math.max(4, Math.min(x - (atPointer ? 0 : treeMenu.offsetWidth), innerWidth - treeMenu.offsetWidth - 4))}px`;
+    treeMenu.style.top = `${Math.max(4, Math.min(y, innerHeight - treeMenu.offsetHeight - 4))}px`;
+    items[0].focus({ preventScroll: true });
+  };
+  trigger.addEventListener('click', openMenu);
+  heading.addEventListener('contextmenu', event => openMenu(event, true));
+  button.addEventListener('keydown', (event) => {
+    if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) openMenu(event);
+  });
+}
+
+function treeMenuButton(className, text, run) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = className;
+  button.textContent = text;
+  return { element: button, run };
+}
+
+treeMenu.addEventListener('beforetoggle', (event) => {
+  if (event.newState !== 'closed') return;
+  menuTrigger?.setAttribute('aria-expanded', 'false');
+  menuTrigger = undefined;
+});
+treeMenu.addEventListener('keydown', (event) => {
+  if (!['ArrowDown', 'ArrowUp', 'Home', 'End', 'Escape', 'Tab'].includes(event.key)) return;
+  if (event.key === 'Escape' || event.key === 'Tab') {
+    const trigger = menuTrigger;
+    treeMenu.hidePopover();
+    trigger?.focus({ preventScroll: true });
+    if (event.key === 'Escape') event.preventDefault();
+    return;
+  }
+  event.preventDefault();
+  const items = [...treeMenu.children];
+  const index = items.indexOf(document.activeElement);
+  const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 :
+    (index + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+  items[next].focus({ preventScroll: true });
+});
+tree.addEventListener('scroll', () => treeMenu.hidePopover(), { passive: true });
+
 function treeRow(entry) {
   const key = documentKey(entry);
   if (entry.type !== 'directory') entriesByPath.set(key, entry);
   const item = document.createElement('li');
+  item.dataset.document = key;
+  const heading = document.createElement('div');
+  heading.className = 'tree-entry';
   const button = treeButton(entry.name, entry.type);
   button.dataset.document = key;
   if (entry.sourceRoot) {
@@ -280,9 +458,14 @@ function treeRow(entry) {
     button.append(state);
     button.title = entry.name + '（' + state.textContent + '）';
   }
-  item.append(button);
+  heading.append(button);
+  item.append(heading);
 
-  if (entry.type === 'directory') {
+  const mount = remoteRoot({ entry });
+  const archive = entry.type === 'directory';
+  const managed = mount?.online && mount.fileManage;
+  const actions = [];
+  if (archive) {
     const children = document.createElement('ul');
     children.className = 'file-list';
     item.append(children);
@@ -290,10 +473,46 @@ function treeRow(entry) {
     button.addEventListener('click', () => {
       void setFolderOpen(entry, button, children, children.hidden, treeRequest.signal);
     });
+    if (canUploadTo(mount)) {
+      transferDrop(heading, entry, button, children);
+      const { element, run } = treeMenuButton('tree-upload', '上传文件…', () => openUpload(entry, button, children));
+      if (managed) {
+        actions.push({ element, run });
+      } else {
+        element.classList.add('tree-action');
+        element.textContent = '上传';
+        element.setAttribute('aria-label', '上传到 ' + entry.name);
+        element.onclick = run;
+        heading.append(element);
+      }
+    }
   } else {
     if (current && documentKey(current.entry) === key) button.setAttribute('aria-current', 'true');
     button.addEventListener('click', () => openDocument(entry));
   }
+  if (managed || (!archive && mount?.online && mount.fileWrite)) {
+    const link = remoteDownloadLink(entry);
+    link.className = 'tree-download';
+    if (managed) {
+      actions.unshift({ element: link });
+      button.draggable = true;
+      button.addEventListener('dragstart', (event) => {
+        if (!event.dataTransfer) return;
+        const mime = archive ? 'application/zip' : 'application/octet-stream';
+        const filename = link.download.replace(/:/g, '_');
+        event.dataTransfer.effectAllowed = 'copy';
+        event.dataTransfer.setData('DownloadURL', `${mime}:${filename}:${link.href}`);
+        event.dataTransfer.setData('text/uri-list', link.href);
+      });
+    } else {
+      link.classList.add('tree-action');
+      heading.append(link);
+    }
+  }
+  if (managed && mount.writable && !entry.sourceRoot) {
+    actions.push(treeMenuButton('tree-rename', '重命名…', () => openRename(entry)));
+  }
+  if (actions.length) addRemoteActions(entry, button, heading, actions);
   return item;
 }
 
@@ -465,6 +684,10 @@ function filterRootRows() {
     if (!row.hidden) visible++;
   }
   const hasSource = roots.some((root) => matchesSource(root.remote ? 'remote' : 'local'));
+  const managed = roots.filter(root => root.remote && root.online && root.fileManage);
+  transferHint.hidden = !matchesSource('remote') || !managed.length;
+  transferHint.textContent = managed.some(canUploadTo)
+    ? '拖入远端目录上传 · 拖出文件或目录下载' : '拖出远端文件或目录下载';
   treeMessage.textContent = hasSource || selectedSource === 'all' ? '该目录没有可查看的文件。' :
     selectedSource === 'local' ? '尚未添加本地目录。' : '尚未添加远端节点。';
   treeMessage.hidden = visible > 0;
@@ -492,6 +715,7 @@ async function readTree(directory, container, signal) {
       roots = sourceRoots ?? [];
       rootMetadataLoaded = true;
       showRecentDocuments();
+      if (current?.entry.remote) syncMarkdownTools(current);
     }
     const rows = isRoot && showRootFolders() ? rootRows() :
       entries.filter((entry) => Object.hasOwn(icons, entry.type)).map((entry) => {
@@ -522,6 +746,8 @@ async function readTree(directory, container, signal) {
 function refreshTree() {
   treeRequest?.abort();
   treeRequest = new AbortController();
+  treeMenu.hidePopover();
+  clearDropTarget();
   entriesByPath.clear();
   tree.style.removeProperty('--tree-reveal-space');
   const rootList = document.createElement('ul');
@@ -537,7 +763,7 @@ function refreshTree() {
 
 function findTreeItem(container, entry) {
   const key = documentKey(entry);
-  return Array.from(container.children).find((item) => item.children[0]?.dataset.document === key);
+  return Array.from(container.children).find((item) => item.dataset.document === key);
 }
 
 async function revealCurrentFile(expandHost = true) {
@@ -569,13 +795,13 @@ async function revealCurrentFile(expandHost = true) {
     const directory = { path, root: file.root, rootKey: file.rootKey };
     const item = findTreeItem(container, directory);
     if (!item?.children[1]) return;
-    const [button, children] = item.children;
-    await setFolderOpen(directory, button, children, true, signal);
+    const [heading, children] = item.children;
+    await setFolderOpen(directory, heading.firstElementChild, children, true, signal);
     container = children;
     if (!isCurrent() || container.closest('[hidden]')) return;
   }
 
-  const row = findTreeItem(container, file)?.children[0];
+  const row = findTreeItem(container, file)?.firstElementChild.firstElementChild;
   if (!row) return;
   row.setAttribute('aria-current', 'true');
   tree.style.removeProperty('--tree-reveal-space');
@@ -601,6 +827,35 @@ function setViewStatus(view, message, kind = '') {
   }
 }
 
+function remoteRoot(view) {
+  const entry = view?.entry;
+  if (entry?.remote) return roots.find(({ id, key }) => entry.rootKey ? key === entry.rootKey : id === entry.root);
+}
+
+function canWriteFile(view) {
+  const root = remoteRoot(view);
+  return Boolean(root?.online && root.fileWrite && root.writable);
+}
+
+function canUploadTo(mount) {
+  return mount?.online === true && mount.writable === true && mount.fileUpload === true;
+}
+
+function canEditSource(view) {
+  const entry = view?.entry;
+  if (entry?.type === 'markdown') return !entry.remote || remoteRoot(view)?.writable === true;
+  return remoteSourceTypes.has(entry?.type) && canWriteFile(view);
+}
+
+function syncMarkdownTools(view) {
+  if (canEditSource(view) && !view.sourceEditor) {
+    attachMarkdownEditor(view);
+    connectMarkdownEditorFrame(view);
+  }
+  updateMarkdownTools(view);
+  updateRemoteFileTools(view);
+}
+
 function updateMarkdownTools(view) {
   const editor = view?.sourceEditor;
   if (editor) {
@@ -608,19 +863,21 @@ function updateMarkdownTools(view) {
     view.label.setAttribute('aria-description', editor.dirty ? '有未保存的修改' : '');
   }
   if (view !== current) return;
-  markdownTools.hidden = !editor;
-  if (!editor) return;
+  const editable = canEditSource(view);
+  markdownTools.hidden = !editor || (!editable && !editor.dirty && !editor.editing);
+  if (markdownTools.hidden) return;
   editButton.setAttribute('aria-pressed', String(editor.editing));
   previewButton.setAttribute('aria-pressed', String(!editor.editing));
   const toggleTo = editor.editing ? previewButton : editButton;
   const selected = editor.editing ? editButton : previewButton;
   toggleTo.setAttribute('aria-keyshortcuts', 'F2');
   selected.removeAttribute('aria-keyshortcuts');
-  editButton.disabled = previewButton.disabled = Boolean(editor.busy);
+  editButton.disabled = (!editable && !editor.dirty) || Boolean(editor.busy);
+  previewButton.disabled = (!editable && editor.dirty) || Boolean(editor.busy);
   saveButton.hidden = !editor.editing && !editor.dirty;
-  saveButton.disabled = !editor.dirty || Boolean(editor.busy);
+  saveButton.disabled = !editable || !editor.dirty || Boolean(editor.busy);
   revertButton.hidden = !editor.dirty;
-  revertButton.disabled = Boolean(editor.busy);
+  revertButton.disabled = !editable || Boolean(editor.busy);
   markdownState.dataset.dirty = String(editor.dirty);
   markdownState.textContent = editor.busy || (editor.dirty ? '未保存' : editor.saved ? '已保存' : '');
   setStatus(editor.error || view.status.message, editor.error ? 'error' : view.status.kind);
@@ -638,12 +895,13 @@ function selectView(view, focus = false) {
   tabList.hidden = !view;
   documentBar.hidden = !view || view.entry.type === 'terminal';
   updatePdfTools(view);
-  updateMarkdownTools(view);
   emptyView.hidden = !!view;
   for (const row of tree.querySelectorAll('.tree-row[aria-current]')) row.removeAttribute('aria-current');
   void revealCurrentFile();
 
   if (!view) {
+    updateMarkdownTools(view);
+    updateRemoteFileTools(view);
     setStatus('');
     if (focus) tree.querySelector('button')?.focus();
     return;
@@ -661,6 +919,7 @@ function selectView(view, focus = false) {
   documentLocation.textContent = location;
   documentLocation.title = location;
   documentFormat.textContent = entry.type === 'terminal' ? 'SSH' : formats[entry.type] + (entry.remote ? ' · 只读' : '');
+  syncMarkdownTools(view);
   setViewStatus(view, view.status.message, view.status.kind);
   if (focus) view.label.focus({ preventScroll: true });
   view.label.scrollIntoView({ block: 'nearest', inline: 'nearest' });
@@ -668,26 +927,31 @@ function selectView(view, focus = false) {
 }
 
 function closeView(view) {
-  if (view.sourceEditor?.saving) {
+  if (view.sourceEditor?.saving || view.officeSaving || (replacement?.view === view && replacement.saving)) {
     setViewStatus(view, '正在写入文件，请在保存完成后关闭标签。');
     return;
   }
-  if ((view.sourceEditor?.dirty || hasUnsavedPreviewEdits(view) || hasPdfChanges(view)) &&
+  if ((view.sourceEditor?.dirty || hasUnsavedPreviewEdits(view) || hasPdfChanges(view) || view.officeDirty) &&
       !window.confirm('这个文件有未保存的编辑。关闭标签并放弃修改？')) return;
   const ordered = [...openViews.values()];
   const index = ordered.indexOf(view);
   const next = ordered[index + 1] ?? ordered[index - 1];
   const restoreFocus = view.tab.contains(document.activeElement);
+  disposeView(view);
+  if (current === view) selectView(next, true);
+  else if (restoreFocus) current?.label.focus({ preventScroll: true });
+}
+
+function disposeView(view) {
   view.request.abort();
   view.sourceEditor?.dispose();
   view.editorObserver?.disconnect();
   if (view.pdfFrame) viewsByWindow.delete(view.pdfFrame.contentWindow);
+  if (view.officeFrame) viewsByWindow.delete(view.officeFrame.contentWindow);
   viewsByWindow.delete(view.frame.contentWindow);
   openViews.delete(view.key);
   view.tab.remove();
   view.pane.remove();
-  if (current === view) selectView(next, true);
-  else if (restoreFocus) current?.label.focus({ preventScroll: true });
 }
 
 function hasPdfChanges(view) {
@@ -696,7 +960,389 @@ function hasPdfChanges(view) {
 
 function updatePdfTools(view) {
   pdfEditButton.hidden = view?.entry.type !== 'pdf' || Boolean(view.pdfFrame);
+  pdfEditButton.title = canWriteFile(view) ? '编辑并保存到远端（F2）' : '编辑 PDF 副本（F2）';
 }
+
+function updateRemoteFileTools(view) {
+  const root = remoteRoot(view);
+  remoteFileTools.hidden = !root?.fileWrite;
+  if (view?.entry.remote) {
+    documentFormat.textContent = formats[view.entry.type] + (root?.writable ? ' · 可编辑' : ' · 只读');
+  }
+  if (remoteFileTools.hidden) return;
+  remoteDownload.href = urlFor('/api/remote-file', view.entry, { action: 'download' });
+  const writable = canWriteFile(view);
+  officeEditButton.hidden = !writable || !officeTypes.has(view.entry.type);
+  officeEditButton.textContent = view.officeFrame ? '返回预览' : '编辑文档';
+  remoteReplaceButton.hidden = !writable;
+  remoteReplaceButton.disabled = Boolean(view.officeFrame || view.pdfFrame || view.sourceEditor?.dirty || view.sourceEditor?.editing);
+  updatePdfTools(view);
+}
+
+function reloadDocumentPreview(view) {
+  view.docxStarted = false;
+  view.frame.src = view.frame.src;
+}
+
+function toggleOfficeEditor(view) {
+  if (!canWriteFile(view) || !officeTypes.has(view.entry.type)) return;
+  if (view.officeFrame) {
+    view.officeFrame.contentWindow.postMessage({ type: 'office-editor-request-close' }, location.origin);
+    return;
+  }
+  const editor = document.createElement('iframe');
+  editor.className = 'document-frame';
+  editor.title = '编辑 · ' + view.entry.name;
+  editor.src = urlFor('/office-editor.html', view.entry, { type: view.entry.type });
+  view.officeFrame = editor;
+  view.frame.hidden = true;
+  view.pane.append(editor);
+  viewsByWindow.set(editor.contentWindow, view);
+  updateRemoteFileTools(view);
+  editor.focus({ preventScroll: true });
+}
+
+function updateReplaceDialog() {
+  const ready = replacement?.revision && !replacement.saving;
+  replaceSubmit.disabled = !ready || !replaceInput.files.length;
+  replaceInput.disabled = Boolean(replacement?.saving);
+  replaceCancel.disabled = Boolean(replacement?.saving);
+}
+
+async function openReplacement(view) {
+  if (!canWriteFile(view) || remoteReplaceButton.disabled) return;
+  const pending = { view, controller: new AbortController() };
+  replacement = pending;
+  document.querySelector('#replace-name').textContent = view.entry.path;
+  replaceInput.value = '';
+  replaceStatus.textContent = '正在读取原文件版本…';
+  updateReplaceDialog();
+  replaceDialog.showModal();
+  try {
+    const response = await checkResponse(await fetch(urlFor('/api/remote-file', view.entry, { action: 'version' }),
+      { signal: pending.controller.signal, cache: 'no-store' }));
+    const { revision } = await response.json();
+    if (replacement !== pending) return;
+    pending.revision = revision;
+    replaceStatus.textContent = '';
+    updateReplaceDialog();
+  } catch (error) {
+    if (replacement === pending) replaceStatus.textContent = error.message;
+  }
+}
+
+remoteReplaceButton.addEventListener('click', () => { void openReplacement(current); });
+officeEditButton.addEventListener('click', () => toggleOfficeEditor(current));
+replaceInput.addEventListener('change', updateReplaceDialog);
+replaceCancel.addEventListener('click', () => replaceDialog.close());
+replaceDialog.addEventListener('cancel', (event) => {
+  if (replacement?.saving) event.preventDefault();
+});
+replaceDialog.addEventListener('close', () => {
+  replacement?.controller.abort();
+  replacement = undefined;
+});
+replaceForm.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const pending = replacement;
+  const file = replaceInput.files[0];
+  if (!pending?.revision || !file || pending.saving) return;
+  pending.saving = true;
+  replaceStatus.textContent = '正在上传并检查原文件版本…';
+  updateReplaceDialog();
+  try {
+    await checkResponse(await fetch(urlFor('/api/remote-file', pending.view.entry, { revision: pending.revision }), {
+      method: 'POST', headers: { 'Content-Type': 'application/octet-stream' },
+      body: file, signal: pending.controller.signal,
+    }));
+    reloadDocumentPreview(pending.view);
+    setViewStatus(pending.view, '远端文件已替换。');
+    replaceDialog.close();
+  } catch (error) {
+    if (replacement === pending) replaceStatus.textContent = error.message;
+  } finally {
+    pending.saving = false;
+    updateReplaceDialog();
+  }
+});
+
+function updateUploadDialog() {
+  const running = Boolean(upload?.running);
+  uploadSubmit.disabled = running || !uploadInput.files.length;
+  uploadInput.disabled = running;
+  uploadCancel.disabled = running && upload.canceled;
+  uploadCancel.textContent = running ? '取消上传' : '关闭';
+}
+
+function openUpload(directory, button, children) {
+  const mount = remoteRoot({ entry: directory });
+  if (!canUploadTo(mount) || uploadDialog.open || renameDialog.open) return;
+  upload = { directory, button, children, controller: new AbortController(), running: false };
+  document.querySelector('#upload-destination').textContent =
+    mount.name + (directory.path ? ' / ' + directory.path : '');
+  uploadInput.value = '';
+  uploadStatus.textContent = '';
+  uploadErrors.replaceChildren();
+  uploadErrors.hidden = true;
+  uploadProgress.hidden = true;
+  updateUploadDialog();
+  uploadDialog.showModal();
+  return upload;
+}
+
+function cancelUpload() {
+  if (!upload?.running) return uploadDialog.close();
+  upload.canceled = true;
+  updateUploadDialog();
+  upload.controller.abort();
+  upload.request?.abort();
+}
+
+function uploadFile(batch, file, relative) {
+  const directory = batch.directory;
+  const target = directory.path ? directory.path + '/' + relative : relative;
+  return new Promise((resolve, reject) => {
+    const request = new XMLHttpRequest();
+    batch.request = request;
+    request.open('POST', urlFor('/api/remote-file', { ...directory, path: target }, { action: 'upload' }));
+    request.setRequestHeader('Content-Type', 'application/octet-stream');
+    request.responseType = 'json';
+    uploadProgress.max = file.size || 1;
+    uploadProgress.value = 0;
+    request.upload.addEventListener('progress', event => { uploadProgress.value = event.loaded; });
+    request.addEventListener('load', () => {
+      if (request.status >= 200 && request.status < 300 && request.response?.size === file.size) {
+        uploadProgress.value = uploadProgress.max;
+        resolve();
+      } else {
+        const message = request.status === 409 ? '同名文件已存在。' :
+          request.response?.error ?? ('无法确认上传结果（HTTP ' + request.status + '）。');
+        reject(new Error(message));
+      }
+    });
+    request.addEventListener('error', () => reject(new Error('连接中断，无法确认上传结果。')));
+    request.addEventListener('abort', () => reject(new DOMException('已取消上传', 'AbortError')));
+    request.send(file);
+  });
+}
+
+async function refreshUploadFolder({ directory, button, children }) {
+  await treeLoads.get(children);
+  if (!children.isConnected) {
+    expandedFolders.add(documentKey(directory));
+    refreshTree();
+    return;
+  }
+  delete children.dataset.loaded;
+  await setFolderOpen(directory, button, children, true, treeRequest.signal);
+}
+
+uploadInput.addEventListener('change', () => {
+  uploadStatus.textContent = '';
+  uploadErrors.replaceChildren();
+  uploadErrors.hidden = true;
+  updateUploadDialog();
+});
+uploadCancel.addEventListener('click', cancelUpload);
+uploadDialog.addEventListener('cancel', event => {
+  if (!upload?.running) return;
+  event.preventDefault();
+  cancelUpload();
+});
+uploadDialog.addEventListener('close', () => { upload = undefined; });
+document.querySelector('#upload-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  await startUpload(upload, [...uploadInput.files].map(localFileItem));
+});
+
+function localFileItem(file) {
+  return file ? { file, name: file.name } : undefined;
+}
+
+async function startUpload(batch, items) {
+  if (!batch || batch.running || !items.length) return;
+  batch.running = true;
+  batch.canceled = false;
+  if (batch.controller.signal.aborted) batch.controller = new AbortController();
+  uploadErrors.replaceChildren();
+  uploadErrors.hidden = true;
+  updateUploadDialog();
+  let completed = 0;
+  let fileAttempts = 0;
+  let directories = 0;
+  let unavailable = false;
+  let changed = false;
+
+  async function transfer(item, parent = '') {
+    const mount = remoteRoot({ entry: batch.directory });
+    if (!canUploadTo(mount)) unavailable = true;
+    if (batch.canceled || unavailable) return;
+    const relative = parent ? parent + '/' + item.name : item.name;
+    uploadProgress.hidden = true;
+    try {
+      if (item.source?.isDirectory) {
+        if (!mount.fileManage) throw new Error('请更新远端节点以支持目录上传。');
+        uploadStatus.textContent = '正在创建目录 · ' + relative;
+        const directory = batch.directory;
+        const path = directory.path ? directory.path + '/' + relative : relative;
+        changed = true;
+        await checkResponse(await fetch(urlFor('/api/remote-file', { ...directory, path }, { action: 'mkdir' }),
+          { method: 'POST', signal: batch.controller.signal }));
+        directories++;
+        const reader = item.source.createReader();
+        while (!batch.canceled && !unavailable) {
+          const children = await new Promise((resolve, reject) => reader.readEntries(resolve, reject));
+          if (!children.length) break;
+          for (const source of children) {
+            if (batch.canceled || unavailable) break;
+            await transfer({ source, name: source.name }, relative);
+          }
+        }
+      } else {
+        uploadStatus.textContent = `正在上传第 ${++fileAttempts} 个文件 · ${relative}`;
+        const file = item.file ?? await new Promise((resolve, reject) => item.source.file(resolve, reject));
+        if (batch.canceled) return;
+        changed = true;
+        uploadProgress.hidden = false;
+        await uploadFile(batch, file, relative);
+        completed++;
+      }
+    } catch (error) {
+      if (batch.canceled) return;
+      const row = document.createElement('li');
+      row.textContent = relative + ' · ' + error.message;
+      uploadErrors.append(row);
+      uploadErrors.hidden = false;
+    } finally {
+      batch.request = undefined;
+    }
+  }
+
+  try {
+    for (const item of items) {
+      if (batch.canceled || unavailable) break;
+      await transfer(item);
+    }
+    const outcome = batch.canceled ? '已停止上传。' : unavailable ? '目录当前不可上传。' : '';
+    const failed = uploadErrors.childElementCount;
+    uploadStatus.textContent = `${outcome}已上传 ${completed} 个文件${directories ? `，已处理 ${directories} 个目录` : ''}${failed ? `，${failed} 个失败` : ''}。`;
+    if (changed) void refreshUploadFolder(batch);
+  } finally {
+    batch.running = false;
+    uploadProgress.hidden = true;
+    uploadInput.value = '';
+    updateUploadDialog();
+  }
+}
+
+function isUnder(path, parent) {
+  return path === parent || path.startsWith(parent + '/');
+}
+
+function renamedPath(path, original, name) {
+  const slash = original.path.lastIndexOf('/');
+  return original.path.slice(0, slash + 1) + name + path.slice(original.path.length);
+}
+
+function renamedEntry(entry, original, name) {
+  return { ...entry, ...recentEntry({ ...entry, path: renamedPath(entry.path, original, name) }) };
+}
+
+function affectedViews(entry) {
+  const root = entry.rootKey ?? entry.root;
+  return [...openViews.values()].filter(view => (view.entry.rootKey ?? view.entry.root) === root &&
+    typeof view.entry.path === 'string' && isUnder(view.entry.path, entry.path));
+}
+
+function updateRenamedPaths(entry, name) {
+  const root = entry.rootKey ?? entry.root;
+  for (const key of expandedFolders) {
+    const [folderRoot, path] = JSON.parse(key);
+    if (folderRoot !== root || !isUnder(path, entry.path)) continue;
+    expandedFolders.delete(key);
+    expandedFolders.add(documentKey({ rootKey: root, path: renamedPath(path, entry, name) }));
+  }
+  recentPaths = recentPaths.map(item => (item.rootKey ?? item.root) === root && isUnder(item.path, entry.path)
+    ? renamedEntry(item, entry, name) : item);
+  saveRecentDocuments();
+
+  const affected = new Set(affectedViews(entry));
+  if (affected.size) {
+    const old = [...openViews.values()];
+    const selected = old.indexOf(current);
+    const views = old.map(view => {
+      if (!affected.has(view)) return view;
+      const next = renamedEntry(view.entry, entry, name);
+      const fragment = new URL(view.frame.src).hash;
+      disposeView(view);
+      return openView(documentKey(next), next, fragment, undefined, false);
+    });
+    openViews.clear();
+    for (const view of views) {
+      openViews.set(view.key, view);
+      tabList.append(view.tab);
+    }
+    if (affected.has(current)) selectView(views[selected]);
+  }
+  refreshTree();
+}
+
+function openRename(entry) {
+  if (renameDialog.open || uploadDialog.open) return;
+  rename = { entry, saving: false };
+  document.querySelector('#rename-location').textContent = documentDirectory(entry);
+  renameStatus.textContent = '';
+  renameInput.value = entry.name;
+  renameSubmit.disabled = true;
+  renameDialog.showModal();
+  renameInput.focus();
+  const dot = entry.type === 'directory' ? -1 : entry.name.lastIndexOf('.');
+  renameInput.setSelectionRange(0, dot > 0 ? dot : entry.name.length);
+}
+
+renameInput.addEventListener('input', () => {
+  renameStatus.textContent = '';
+  renameSubmit.disabled = !renameInput.value.trim() || renameInput.value === rename?.entry.name;
+});
+renameCancel.addEventListener('click', () => renameDialog.close());
+renameDialog.addEventListener('cancel', (event) => {
+  if (rename?.saving) event.preventDefault();
+});
+renameDialog.addEventListener('close', () => { rename = undefined; });
+document.querySelector('#rename-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const pending = rename;
+  const name = renameInput.value;
+  if (!pending || pending.saving || renameSubmit.disabled) return;
+  const { entry } = pending;
+  if (name === '.' || name === '..' || /[/\\\x00-\x1f]/.test(name)) {
+    renameStatus.textContent = '请输入单个有效的文件或目录名称。';
+    return;
+  }
+  if (affectedViews(renamedEntry(entry, entry, name)).length) {
+    renameStatus.textContent = '请先关闭使用目标名称的标签。';
+    return;
+  }
+  if (affectedViews(entry).some(view => view.sourceEditor?.editing || view.sourceEditor?.dirty || view.sourceEditor?.busy ||
+      view.officeFrame || view.pdfFrame || hasUnsavedPreviewEdits(view) || hasPdfChanges(view))) {
+    renameStatus.textContent = '请先保存或撤销相关标签中的修改，并返回预览。';
+    return;
+  }
+  pending.saving = true;
+  renameInput.disabled = renameSubmit.disabled = renameCancel.disabled = true;
+  try {
+    await checkResponse(await fetch(urlFor('/api/remote-file', entry, { action: 'rename', name }), { method: 'POST' }));
+    renameDialog.close();
+    updateRenamedPaths(entry, name);
+    setStatus('已重命名为 ' + name);
+  } catch (error) {
+    renameStatus.textContent = error.message;
+    renameInput.focus();
+  } finally {
+    pending.saving = false;
+    renameInput.disabled = renameSubmit.disabled = renameCancel.disabled = false;
+  }
+});
 
 function togglePdfEditor(view) {
   if (!view || view.entry.type !== 'pdf') return;
@@ -707,21 +1353,29 @@ function togglePdfEditor(view) {
   const editor = document.createElement('iframe');
   editor.className = 'document-frame';
   editor.title = '编辑 PDF · ' + view.entry.name;
-  editor.src = urlFor('/pdf-editor.html', view.entry) + new URL(view.frame.src).hash;
+  editor.src = urlFor('/pdf-editor.html', view.entry, canWriteFile(view) ? { writeback: '1' } : undefined) + new URL(view.frame.src).hash;
   view.pdfFrame = editor;
   view.frame.hidden = true;
   view.pane.append(editor);
   viewsByWindow.set(editor.contentWindow, view);
   updatePdfTools(view);
+  updateRemoteFileTools(view);
   editor.focus({ preventScroll: true });
 }
 
 pdfEditButton.addEventListener('click', () => togglePdfEditor(current));
 window.addEventListener('keydown', event => {
-  if (current?.entry.type !== 'pdf' || event.key !== 'F2' || event.ctrlKey || event.altKey || event.metaKey ||
-      event.shiftKey || event.isComposing || event.defaultPrevented || document.querySelector('#file-search').open) return;
+  const view = current;
+  if (event.key !== 'F2' || event.ctrlKey || event.altKey || event.metaKey ||
+      event.shiftKey || event.isComposing || event.defaultPrevented || document.querySelector('#file-search').open ||
+      replaceDialog.open || uploadDialog.open || renameDialog.open || menuTrigger) return;
+  const pdf = view?.entry.type === 'pdf';
+  if (!pdf && !(canWriteFile(view) && officeTypes.has(view?.entry.type))) return;
   event.preventDefault();
-  if (!event.repeat) togglePdfEditor(current);
+  if (!event.repeat) {
+    if (pdf) togglePdfEditor(view);
+    else toggleOfficeEditor(view);
+  }
 }, true);
 
 function createTab(entry, id) {
@@ -789,6 +1443,33 @@ function connectMarkdownEditorFrame(view) {
   }, true);
 }
 
+function attachMarkdownEditor(view) {
+  const { entry, pane, frame } = view;
+  view.sourceEditor = createMarkdownEditor({
+    pane, frame, name: entry.name, active: () => current === view && !view.request.signal.aborted,
+    request: async (payload) => {
+      if (!canEditSource(view)) throw new Error('远端目录当前不可编辑。');
+      const init = { signal: view.request.signal, cache: 'no-store' };
+      if (payload) Object.assign(init, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+      });
+      const route = entry.type === 'markdown' ? '/api/markdown' : '/api/remote-text';
+      const result = await (await checkResponse(await fetch(urlFor(route, entry), init))).json();
+      if (entry.remote && !payload) view.remotePreviewStale = true;
+      return result;
+    },
+    onChange: () => { updateMarkdownTools(view); updateRemoteFileTools(view); flushPreviewUpdate(view); },
+    onSaved: (text) => {
+      if (entry.remote) {
+        view.remotePreviewStale = true;
+      } else {
+        if (view.pendingHtml?.markdown?.replace(/\r\n?/g, '\n') !== text) view.pendingHtml = undefined;
+        void postMarkdown(view, 'refreshPreview');
+      }
+    },
+  });
+}
+
 export function openDocument(entry, fragment = '') {
   if (!Object.hasOwn(formats, entry.type)) return;
   rememberDocument(entry);
@@ -801,23 +1482,25 @@ function openTerminal(node) {
   openView('ssh:' + node.id, { ...node, type: 'terminal' }, '', src.href);
 }
 
-function openView(key, entry, fragment, terminalUrl) {
+function openView(key, entry, fragment, terminalUrl, activate = true) {
   const existing = openViews.get(key);
-  showFolders(false);
+  if (activate) showFolders(false);
   if (existing) {
+    if (!activate) return existing;
     if (terminalUrl && existing.frame.src !== terminalUrl) existing.frame.src = terminalUrl;
     selectView(existing, true);
     if (terminalUrl) existing.frame.focus();
     if (fragment) {
       try { existing.frame.contentWindow.location.hash = fragment; } catch {}
     }
-    return;
+    return existing;
   }
   const id = ++nextTabId;
   const { tab, label, close } = createTab(entry, id);
   const pane = document.createElement('div');
   pane.id = `panel-${id}`;
   pane.className = 'document-pane';
+  pane.hidden = pane.inert = !activate;
   pane.setAttribute('role', 'tabpanel');
   pane.setAttribute('aria-labelledby', label.id);
   const frame = document.createElement('iframe');
@@ -830,24 +1513,6 @@ function openView(key, entry, fragment, terminalUrl) {
     status: { message: '正在打开…', kind: '' },
   };
 
-  if (entry.type === 'markdown' && !entry.remote) {
-    view.sourceEditor = createMarkdownEditor({
-      pane, frame, name: entry.name, active: () => current === view && !view.request.signal.aborted,
-      request: async (payload) => {
-        const init = { signal: view.request.signal, cache: 'no-store' };
-        if (payload) Object.assign(init, {
-          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
-        });
-        return (await checkResponse(await fetch(urlFor('/api/markdown', view.entry), init))).json();
-      },
-      onChange: () => { updateMarkdownTools(view); flushPreviewUpdate(view); },
-      onSaved: (text) => {
-        if (view.pendingHtml?.markdown?.replace(/\r\n?/g, '\n') !== text) view.pendingHtml = undefined;
-        void postMarkdown(view, 'refreshPreview');
-      },
-    });
-  }
-
   if (terminalUrl) {
     frame.referrerPolicy = 'no-referrer';
     frame.allow = 'clipboard-read; clipboard-write';
@@ -858,12 +1523,16 @@ function openView(key, entry, fragment, terminalUrl) {
     frame.setAttribute('sandbox', 'allow-scripts');
     frame.src = '/docx.html';
   } else {
-    const preview = entry.type === 'xlsx' ? '/xlsx.html' :
+    const preview = entry.type === 'xlsx' ? '/xlsx.html' : entry.type === 'file' ? '/view/remote-file' :
       ['json', 'jsonl', 'xmind'].includes(entry.type) ? '/formats.html' : `/view/${entry.type}`;
     frame.src = urlFor(preview, entry, preview === '/formats.html' ? { type: entry.type } : undefined) + fragment;
     frame.addEventListener('load', () => {
       if (entry.type !== 'markdown' || !view.markdownReady) setViewStatus(view, '');
       if (entry.remote && entry.type === 'markdown') connectRemoteMarkdown(view);
+      if (entry.remote && !frame.hasAttribute('srcdoc')) {
+        view.displayedPreview = undefined;
+        flushPreviewUpdate(view);
+      }
       if (view.sourceEditor) connectMarkdownEditorFrame(view);
     });
   }
@@ -875,8 +1544,9 @@ function openView(key, entry, fragment, terminalUrl) {
   viewer.append(pane);
   openViews.set(key, view);
   if (!terminalUrl) viewsByWindow.set(frame.contentWindow, view);
-  selectView(view, true);
+  if (activate) selectView(view, true);
   if (terminalUrl) frame.focus();
+  return view;
 }
 
 tabList.addEventListener('keydown', (event) => {
@@ -937,8 +1607,32 @@ function hasUnsavedPreviewEdits(view) {
 }
 
 function flushPreviewUpdate(view) {
+  if (current !== view || view.sourceEditor?.editing) return;
+  if (view.entry.remote) {
+    if (!view.sourceEditor) return;
+    const preview = view.frame.contentDocument?.querySelector('main[data-for="preview"]');
+    const draft = view.sourceEditor?.previewUpdate;
+    if (draft) {
+      if (view.displayedPreview !== draft) {
+        view.displayedPreview = draft;
+        if (preview && !view.frame.hasAttribute('srcdoc')) {
+          preview.innerHTML = draft.html;
+        } else {
+          view.frame.srcdoc = '<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" ' +
+            'content="default-src \'none\'; style-src \'self\'"><link rel="stylesheet" href="/remote-markdown.css">' + draft.html;
+        }
+      }
+    } else if (view.remotePreviewStale || view.displayedPreview) {
+      view.remotePreviewStale = false;
+      view.displayedPreview = undefined;
+      if (view.frame.hasAttribute('srcdoc')) view.frame.removeAttribute('srcdoc');
+      else view.frame.contentWindow.location.reload();
+    }
+    return;
+  }
+  if (view.entry.type !== 'markdown') return;
   const update = view.sourceEditor?.previewUpdate ?? view.pendingHtml;
-  if (current !== view || !view.markdownReady || view.sourceEditor?.editing || !update || view.displayedPreview === update) return;
+  if (!view.markdownReady || !update || view.displayedPreview === update) return;
   const document = view.frame.contentDocument;
   if (document?.querySelector('.markdown-editor')) {
     // Replacing the preview HTML would remove the editor's mount point.
@@ -1041,10 +1735,37 @@ window.addEventListener('message', (event) => {
     return;
   }
   if (event.origin !== location.origin) return;
+  if (view.officeFrame?.contentWindow === event.source) {
+    if (event.data.type === 'office-editor-dirty') {
+      view.officeDirty = event.data.dirty === true;
+      view.tab.dataset.dirty = String(view.officeDirty);
+    } else if (event.data.type === 'office-editor-saving') {
+      view.officeSaving = event.data.saving === true;
+    } else if (event.data.type === 'office-editor-saved') {
+      reloadDocumentPreview(view);
+      setViewStatus(view, '已保存到远端。');
+    } else if (event.data.type === 'office-editor-close') {
+      viewsByWindow.delete(event.source);
+      view.officeFrame.remove();
+      view.officeFrame = undefined;
+      view.officeDirty = false;
+      view.officeSaving = false;
+      view.tab.dataset.dirty = 'false';
+      view.frame.hidden = false;
+      if (current === view) {
+        updateRemoteFileTools(view);
+        officeEditButton.focus({ preventScroll: true });
+      }
+    }
+    return;
+  }
   if (view.pdfFrame?.contentWindow === event.source) {
     if (event.data.type === 'pdf-editor-state') {
       view.pdfDirty = event.data.dirty === true;
       view.tab.dataset.dirty = String(view.pdfDirty);
+    } else if (event.data.type === 'pdf-editor-saved') {
+      reloadDocumentPreview(view);
+      setViewStatus(view, '已保存到远端。');
     } else if (event.data.type === 'pdf-editor-close') {
       viewsByWindow.delete(event.source);
       view.pdfFrame.remove();
@@ -1054,6 +1775,7 @@ window.addEventListener('message', (event) => {
       view.frame.hidden = false;
       if (current === view) {
         updatePdfTools(view);
+        updateRemoteFileTools(view);
         pdfEditButton.focus({ preventScroll: true });
       }
     }
@@ -1095,6 +1817,7 @@ function editSource(view) {
 
 function handleMarkdownShortcut(event, view) {
   if (!view?.sourceEditor || view !== current || document.querySelector('#file-search').open ||
+      replaceDialog.open || uploadDialog.open || renameDialog.open || menuTrigger ||
       event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey) return;
   const modified = event.ctrlKey || event.metaKey;
   const toggle = event.key === 'F2' && !modified;
@@ -1115,14 +1838,16 @@ saveButton.addEventListener('click', () => { void current?.sourceEditor?.save();
 revertButton.addEventListener('click', () => { void current?.sourceEditor?.revert(); });
 window.addEventListener('keydown', event => handleMarkdownShortcut(event, current), true);
 window.addEventListener('beforeunload', event => {
-  if ([...openViews.values()].some(view => view.sourceEditor?.dirty || view.sourceEditor?.saving || hasUnsavedPreviewEdits(view) || hasPdfChanges(view))) {
+  if (replacement?.saving || upload?.running || rename?.saving || [...openViews.values()].some(view => view.sourceEditor?.dirty || view.sourceEditor?.saving ||
+      view.officeDirty || view.officeSaving || hasUnsavedPreviewEdits(view) || hasPdfChanges(view))) {
     event.preventDefault();
     event.returnValue = '';
   }
 });
 
 window.addEventListener('keydown', (event) => {
-  if (!current || document.querySelector('#file-search').open || event.defaultPrevented || event.isComposing ||
+  if (!current || document.querySelector('#file-search').open || uploadDialog.open || renameDialog.open ||
+      menuTrigger || event.defaultPrevented || event.isComposing ||
       event.ctrlKey || event.metaKey || event.shiftKey || !event.altKey || event.key.toLowerCase() !== 'w') return;
   event.preventDefault();
   if (!event.repeat) closeView(current);

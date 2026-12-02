@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -76,7 +77,7 @@ func validName(name string) bool {
 
 func pathSegments(request *http.Request, allowRoot bool) ([]string, error) {
 	query, err := url.ParseQuery(request.URL.RawQuery)
-	if err != nil {
+	if err != nil || len(query["path"]) > 1 {
 		return nil, fs.ErrInvalid
 	}
 	relative := query.Get("path")
@@ -135,7 +136,7 @@ func openDirectory(root *os.Root, segments []string) (*os.Root, func(), error) {
 	}, nil
 }
 
-func directoryEntries(ctx context.Context, root *os.Root, relative string) ([]entry, error) {
+func directoryEntries(ctx context.Context, root *os.Root, relative string, includeFiles bool) ([]entry, error) {
 	children, err := fs.ReadDir(root.FS(), ".")
 	if err != nil {
 		return nil, err
@@ -154,6 +155,9 @@ func directoryEntries(ctx context.Context, root *os.Root, relative string) ([]en
 			kind = "directory"
 		} else if child.Type().IsRegular() {
 			kind = formats[strings.ToLower(path.Ext(name))].kind
+			if kind == "" && includeFiles {
+				kind = "file"
+			}
 		}
 		if kind != "" {
 			entries = append(entries, entry{name, path.Join(relative, name), kind})
@@ -179,6 +183,7 @@ func search(root *os.Root, request *http.Request) (searchResult, error) {
 	if len(terms) == 0 {
 		return result, nil
 	}
+	includeFiles := query.Get("files") == "1"
 	match := func(source string) bool {
 		source = strings.ToLower(source)
 		for _, term := range terms {
@@ -195,7 +200,7 @@ func search(root *os.Root, request *http.Request) (searchResult, error) {
 		if err := request.Context().Err(); err != nil {
 			return err
 		}
-		entries, err := directoryEntries(request.Context(), directory, base)
+		entries, err := directoryEntries(request.Context(), directory, base, includeFiles)
 		if err != nil {
 			return err
 		}
@@ -240,43 +245,54 @@ func search(root *os.Root, request *http.Request) (searchResult, error) {
 }
 
 func serveFile(root *os.Root, w http.ResponseWriter, request *http.Request) error {
-	segments, err := pathSegments(request, false)
-	if err != nil {
-		return err
-	}
-	name := segments[len(segments)-1]
-	extension := strings.ToLower(path.Ext(name))
-	mediaType := formats[extension].mediaType
-	if mediaType == "" {
-		mediaType = imageTypes[extension]
-	}
-	if mediaType == "" {
-		return fs.ErrNotExist
-	}
-	parent, closeDirectory, err := openDirectory(root, segments[:len(segments)-1])
+	parent, name, closeDirectory, err := fileDirectory(root, request)
 	if err != nil {
 		return err
 	}
 	defer closeDirectory()
-	before, err := parent.Lstat(name)
-	if err != nil {
-		return err
+	extension := strings.ToLower(path.Ext(name))
+	mediaType := "application/octet-stream"
+	download := request.URL.Path == "/v1/download"
+	if !download {
+		mediaType = formats[extension].mediaType
+		if mediaType == "" {
+			mediaType = imageTypes[extension]
+		}
+		if mediaType == "" {
+			return fs.ErrNotExist
+		}
 	}
-	if !before.Mode().IsRegular() {
-		return fs.ErrNotExist
-	}
-	file, err := parent.OpenFile(name, readOnlyFlags, 0)
+	file, opened, err := openRegularFile(parent, name, readOnlyFlags)
 	if err != nil {
 		return err
 	}
 	defer file.Close()
-	opened, err := file.Stat()
-	if err != nil || !opened.Mode().IsRegular() || !os.SameFile(before, opened) {
-		return fs.ErrNotExist
+	if download {
+		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
 	}
 	w.Header().Set("Content-Type", mediaType)
 	http.ServeContent(w, request, name, opened.ModTime(), file)
 	return nil
+}
+
+func openRegularFile(parent *os.Root, name string, flags int) (*os.File, fs.FileInfo, error) {
+	before, err := parent.Lstat(name)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !before.Mode().IsRegular() {
+		return nil, nil, fs.ErrNotExist
+	}
+	file, err := parent.OpenFile(name, flags, 0)
+	if err != nil {
+		return nil, nil, err
+	}
+	opened, err := file.Stat()
+	if err != nil || !opened.Mode().IsRegular() || !os.SameFile(before, opened) {
+		file.Close()
+		return nil, nil, fs.ErrNotExist
+	}
+	return file, opened, nil
 }
 
 func replyJSON(w http.ResponseWriter, value any) {
@@ -301,8 +317,18 @@ func newHandler(registry *rootRegistry, token string) http.Handler {
 	expected := sha256.Sum256([]byte("Bearer " + token))
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/info", func(w http.ResponseWriter, _ *http.Request) {
-		replyJSON(w, map[string]any{"protocol": 1, "multiRoot": true})
+		replyJSON(w, map[string]any{"protocol": 1, "multiRoot": true, "markdownWrite": true, "fileWrite": true, "fileUpload": true, "fileManage": true})
 	})
+	mux.HandleFunc("GET /v1/markdown", registry.withMount(true, readTextSource))
+	mux.HandleFunc("POST /v1/markdown", registry.saveTextSource)
+	mux.HandleFunc("GET /v1/text", registry.withMount(true, readTextSource))
+	mux.HandleFunc("POST /v1/text", registry.saveTextSource)
+	mux.HandleFunc("GET /v1/file-version", registry.withMount(true, readFileVersion))
+	mux.HandleFunc("POST /v1/file-replace", registry.saveFile)
+	mux.HandleFunc("POST /v1/upload", registry.uploadFile)
+	mux.HandleFunc("POST /v1/mkdir", registry.fileMutation(makeRemoteDirectory))
+	mux.HandleFunc("POST /v1/rename", registry.fileMutation(renameRemoteEntry))
+	mux.HandleFunc("GET /v1/archive", registry.withRoot(serveDirectoryArchive))
 	mux.HandleFunc("GET /v1/tree", registry.withRoot(func(root *os.Root, w http.ResponseWriter, request *http.Request) {
 		segments, err := pathSegments(request, true)
 		if err != nil {
@@ -315,7 +341,7 @@ func newHandler(registry *rootRegistry, token string) http.Handler {
 			return
 		}
 		defer closeDirectory()
-		entries, err := directoryEntries(request.Context(), directory, strings.Join(segments, "/"))
+		entries, err := directoryEntries(request.Context(), directory, strings.Join(segments, "/"), request.URL.Query().Get("files") == "1")
 		if err != nil {
 			replyError(w, err)
 			return
@@ -330,11 +356,13 @@ func newHandler(registry *rootRegistry, token string) http.Handler {
 		}
 		replyJSON(w, result)
 	}))
-	mux.HandleFunc("GET /v1/file", registry.withRoot(func(root *os.Root, w http.ResponseWriter, request *http.Request) {
+	file := registry.withRoot(func(root *os.Root, w http.ResponseWriter, request *http.Request) {
 		if err := serveFile(root, w, request); err != nil {
 			replyError(w, err)
 		}
-	}))
+	})
+	mux.HandleFunc("GET /v1/file", file)
+	mux.HandleFunc("GET /v1/download", file)
 	return http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")

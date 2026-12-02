@@ -29,7 +29,7 @@ async function handleManagerLine(line, remoteRegistry, launchLibrary) {
     if (action === 'open-library') reply.result = await launchLibrary();
     else if (!remoteRegistry) throw new Error('远端节点配置无法加载，请查看运行日志');
     else if (action === 'deploy') await remoteRegistry.deploy(source);
-    else if (action === 'directories') await remoteRegistry.setDirectories(id, source?.directories);
+    else if (action === 'directories') await remoteRegistry.setDirectories(id, source?.directories, source?.writableDirectories);
     else if (action === 'suggest') reply.result = await remoteRegistry.suggestDirectories(source);
     else if (action === 'remove') await remoteRegistry.remove(id);
     else if (action === 'disconnect') await remoteRegistry.disconnect(id);

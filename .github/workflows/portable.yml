@@ -93,14 +93,16 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: pdf-tool/go.mod
-          cache-dependency-path: pdf-tool/go.sum
+          cache-dependency-path: |
+            pdf-tool/go.sum
+            remote-node/go.sum
       - name: Test the PDF editor
         working-directory: pdf-tool
         run: go test ./...
       - run: node scripts/build-pdf-tool.mjs
       - run: npm install --omit=dev --no-audit --no-fund
-      - run: npm test
-      - name: Test the read-only remote node
+      - run: npm test -- --test-concurrency=3
+      - name: Test the remote node
         working-directory: remote-node
         run: go test ./...
       - run: npm run package:portable -- --out dist/${{ env.PACKAGE_NAME }}
@@ -197,7 +199,9 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: pdf-tool/go.mod
-          cache-dependency-path: pdf-tool/go.sum
+          cache-dependency-path: |
+            pdf-tool/go.sum
+            remote-node/go.sum
       - uses: actions/download-artifact@v4
         with:
           name: crossnote-docs-server-windows-x64

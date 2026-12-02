@@ -33,6 +33,19 @@ function Get-RemoteDirectories($node) {
     }
 }
 
+function Get-RemoteWritableDirectories($node) {
+    foreach ($root in @($node.roots)) {
+        if ($root.writable) { [string]$root.path }
+    }
+}
+
+function Get-RemoteWritableDraft {
+    $ui = $script:remoteUi
+    foreach ($path in $ui.DirectoryList.Items) {
+        if ($ui.WritableDirectories.Contains([string]$path)) { [string]$path }
+    }
+}
+
 function Test-SameRemoteDirectories([string[]]$left, [string[]]$right) {
     if ($left.Count -ne $right.Count) { return $false }
     for ($index = 0; $index -lt $left.Count; $index++) {
@@ -105,12 +118,17 @@ function Update-RemoteDirectoryDraft([string]$action) {
     $index = $paths.SelectedIndex
     $path = $ui.Directory.Text
     if ($action -eq 'remove') {
-        if ($index -ge 0) { $paths.Items.RemoveAt($index) }
+        if ($index -ge 0) {
+            [void]$ui.WritableDirectories.Remove([string]$paths.Items[$index])
+            $paths.Items.RemoveAt($index)
+        }
     } else {
         if (-not $path.StartsWith('/') -or $utf8.GetByteCount($path) -gt 4096) {
             Set-RemoteMessage '请输入以 / 开头的远程目录绝对路径。' $true
             return
         }
+        $path = $path.TrimEnd('/')
+        if (-not $path) { $path = '/' }
         for ($existing = 0; $existing -lt $paths.Items.Count; $existing++) {
             if ($paths.Items[$existing] -ceq $path -and ($action -ne 'rename' -or $existing -ne $index)) {
                 Set-RemoteMessage '列表里已有这个目录。' $true
@@ -119,8 +137,13 @@ function Update-RemoteDirectoryDraft([string]$action) {
         }
         if ($action -eq 'rename') {
             if ($index -lt 0) { return }
+            if ($paths.Items[$index] -cne $path) {
+                [void]$ui.WritableDirectories.Remove([string]$paths.Items[$index])
+                [void]$ui.WritableDirectories.Add($path)
+            }
             $paths.Items[$index] = $path
         } else {
+            [void]$ui.WritableDirectories.Add($path)
             $paths.SelectedIndex = $paths.Items.Add($path)
         }
         [void]$ui.Directory.Focus()
@@ -135,7 +158,10 @@ function Save-RemoteDirectoryDraft {
     $node = Get-SelectedRemoteNode
     if ($node) {
         Invalidate-RemoteSuggestions
-        Send-RemoteRequest 'directories' @{ directories = @($script:remoteUi.DirectoryList.Items) } $node.id
+        Send-RemoteRequest 'directories' @{
+            directories = @($script:remoteUi.DirectoryList.Items)
+            writableDirectories = @(Get-RemoteWritableDraft)
+        } $node.id
     }
 }
 
@@ -219,7 +245,13 @@ function Update-RemoteAvailability {
     $ui.AddDirectory.Enabled = $available
     $ui.RenameDirectory.Enabled = $available -and $ui.DirectoryList.SelectedIndex -ge 0
     $ui.RemoveDirectory.Enabled = $ui.RenameDirectory.Enabled
-    $ui.SaveDirectories.Enabled = $available -and $node -and -not (Test-SameRemoteDirectories @($ui.DirectoryList.Items) @(Get-RemoteDirectories $node))
+    $ui.DirectoryWritable.Enabled = $ui.RenameDirectory.Enabled
+    $selectedPath = [string]$ui.DirectoryList.SelectedItem
+    $ui.DirectoryWritable.Checked = -not $selectedPath -or $ui.WritableDirectories.Contains($selectedPath)
+    $ui.SaveDirectories.Enabled = $available -and $node -and (
+        -not (Test-SameRemoteDirectories @($ui.DirectoryList.Items) @(Get-RemoteDirectories $node)) -or
+        -not (Test-SameRemoteDirectories @(Get-RemoteWritableDraft) @(Get-RemoteWritableDirectories $node))
+    )
     foreach ($field in @($ui.Name, $ui.Host, $ui.Port, $ui.Username)) {
         $field.Enabled = $available -and (-not $node)
     }
@@ -304,6 +336,8 @@ function Fill-RemoteFields($node) {
     $ui.Port.Value = if ($node) { [Math]::Min(65535, [Math]::Max(1, [int]$node.port)) } else { 22 }
     $ui.Username.Text = [string]$node.username
     $ui.Directory.Clear()
+    $ui.WritableDirectories.Clear()
+    foreach ($path in @(Get-RemoteWritableDirectories $node)) { [void]$ui.WritableDirectories.Add($path) }
     $ui.DirectoryList.Items.Clear()
     foreach ($path in @(Get-RemoteDirectories $node)) { [void]$ui.DirectoryList.Items.Add($path) }
     $ui.Password.Clear()
@@ -314,6 +348,7 @@ function Fill-RemoteFields($node) {
 function Set-RemoteRows($nodes, [string]$selectedId, [bool]$keepDraft = $false) {
     $priorId = [string](Get-SelectedRemoteNode).id
     $ui = $script:remoteUi
+    $priorPath = [string]$ui.DirectoryList.SelectedItem
     $list = $ui.List
     $ui.Updating = $true
     $list.BeginUpdate()
@@ -339,6 +374,9 @@ function Set-RemoteRows($nodes, [string]$selectedId, [bool]$keepDraft = $false) 
     $selection = Get-SelectedRemoteNode
     if (-not $keepDraft -or [string]$selection.id -cne $priorId) {
         Fill-RemoteFields $selection
+        if ($selection -and [string]$selection.id -ceq $priorId -and $priorPath) {
+            $ui.DirectoryList.SelectedIndex = $ui.DirectoryList.Items.IndexOf($priorPath)
+        }
     }
 }
 
@@ -485,6 +523,7 @@ function Start-RemoteDeployment {
         port = [int]$ui.Port.Value
         username = $ui.Username.Text.Trim()
         directories = @($ui.DirectoryList.Items)
+        writableDirectories = @(Get-RemoteWritableDraft)
     }
     if ($ui.Password.TextLength) { $source.password = $ui.Password.Text }
     if ($node) {
@@ -609,8 +648,15 @@ function Show-RemoteManager {
     $renameDirectory = New-Button '修改所选'
     $removeDirectory = New-Button '移除所选'
     $saveDirectories = New-Button '保存目录' 'Primary'
+    $directoryWritable = [Windows.Forms.CheckBox]::new()
+    $directoryWritable.Text = '允许编辑所选目录的文件'
+    $directoryWritable.AccessibleName = $directoryWritable.Text
+    $directoryWritable.AutoSize = $true
+    $directoryWritable.Margin = [Windows.Forms.Padding]::new(4, 8, 0, 0)
+    $directoryWritable.Enabled = $false
+    $directoryWritable.Checked = $true
     $pathActions = New-Toolbar
-    $pathActions.Controls.AddRange(@($addDirectory, $renameDirectory, $removeDirectory, $saveDirectories))
+    $pathActions.Controls.AddRange(@($addDirectory, $renameDirectory, $removeDirectory, $saveDirectories, $directoryWritable))
     $directoryEditor.Controls.Add($pathActions, 0, 1)
 
     $directoryColumns = New-Row @(0, 0)
@@ -661,6 +707,7 @@ function Show-RemoteManager {
         Password = $password; Directory = $directory; New = $new; Refresh = $refresh
         PasswordCue = $passwordCue; PasswordHint = $passwordHint
         DirectoryList = $pathList; DirectoryColumns = $directoryColumns; SuggestionPane = $suggestionPane
+        DirectoryWritable = $directoryWritable; WritableDirectories = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
         Suggestions = $suggestions; SuggestionTimer = $suggestionTimer; SuggestionRevision = 0
         DraftFingerprint = $null; OfflineSuggestions = $false
         RejectedPasswords = [Collections.Generic.HashSet[string]]::new()
@@ -762,6 +809,15 @@ function Show-RemoteManager {
     $renameDirectory.Add_Click({ Update-RemoteDirectoryDraft 'rename' })
     $removeDirectory.Add_Click({ Update-RemoteDirectoryDraft 'remove' })
     $saveDirectories.Add_Click({ Save-RemoteDirectoryDraft })
+    $directoryWritable.Add_Click({
+        $ui = $script:remoteUi
+        $path = [string]$ui.DirectoryList.SelectedItem
+        if (-not $path) { return }
+        if ($ui.DirectoryWritable.Checked) { [void]$ui.WritableDirectories.Add($path) }
+        else { [void]$ui.WritableDirectories.Remove($path) }
+        Set-RemoteMessage '编辑权限已修改。已有节点可点「保存目录」，新节点可点「部署并连接」。'
+        Update-RemoteAvailability
+    })
 
     $refresh.Add_Click({ Send-RemoteRequest 'list' })
     $deploy.Add_Click({ Start-RemoteDeployment })

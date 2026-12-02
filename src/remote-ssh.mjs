@@ -3,16 +3,28 @@ import { readFile, stat } from 'node:fs/promises';
 import { request as httpRequest } from 'node:http';
 import { isIP } from 'node:net';
 import path from 'node:path';
+import { Readable } from 'node:stream';
 import { isDeepStrictEqual } from 'node:util';
 import ssh2 from 'ssh2';
 import { readRemoteNodes, updateRemoteNodes } from './config.mjs';
+import { maxRemoteFileBytes } from './files.mjs';
+import { maxSourceBytes } from './markdown-source.mjs';
 import { protectPassword, unprotectPassword } from './remote-password.mjs';
 
 const { Client } = ssh2;
 const { STATUS_CODE } = ssh2.utils.sftp;
 const hostKeyPattern = /^SHA256:[A-Za-z0-9+/]{43}$/;
 const idPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
-const agentPaths = new Set(['/v1/info', '/v1/tree', '/v1/search', '/v1/file']);
+const markdownRoute = '/v1/markdown';
+const textRoutes = new Set([markdownRoute, '/v1/text']);
+const fileReplaceRoute = '/v1/file-replace';
+const fileUploadRoute = '/v1/upload';
+const archiveRoute = '/v1/archive';
+const fileManageRoutes = new Set(['/v1/rename', '/v1/mkdir']);
+const fileEditRoutes = new Set(['/v1/text', '/v1/file-version', fileReplaceRoute, fileUploadRoute]);
+const transferRoutes = new Set([fileUploadRoute, '/v1/download', archiveRoute]);
+const agentPaths = new Set(['/v1/info', '/v1/tree', '/v1/search', '/v1/file', '/v1/download', archiveRoute,
+  markdownRoute, ...fileEditRoutes, ...fileManageRoutes]);
 const requestHeaders = new Set(['range', 'if-range', 'if-none-match', 'if-modified-since']);
 const platformNames = new Map([
   ['Linux x86_64', 'linux-x64'], ['Linux aarch64', 'linux-arm64'], ['Linux arm64', 'linux-arm64'],
@@ -84,12 +96,21 @@ function normalizeDirectories(directories) {
   return [...new Set(directories.map((directory) => remotePath(directory).replace(/\/+$/, '') || '/'))];
 }
 
-function buildRoots(directories, previous, firstId) {
-  const ids = new Map(previous?.map((root) => [root.path, root.id]));
-  return directories.map((directory, index) => ({
-    id: ids.get(directory) ?? (index === 0 && firstId ? firstId : randomUUID()),
-    path: directory,
-  }));
+function buildRoots(directories, previous, firstId, writableDirectories) {
+  const prior = new Map(previous?.map((root) => [root.path, root]));
+  const writable = writableDirectories === undefined ? undefined : new Set(normalizeDirectories(writableDirectories));
+  if (writable && [...writable].some((directory) => !directories.includes(directory))) {
+    throw invalid('只可为已添加的远程目录开启编辑');
+  }
+  return directories.map((directory, index) => {
+    const existing = prior.get(directory);
+    const enabled = writable ? writable.has(directory) : existing ? existing.writable : true;
+    return {
+      id: existing?.id ?? (index === 0 && firstId ? firstId : randomUUID()),
+      path: directory,
+      ...(enabled ? { writable: true } : {}),
+    };
+  });
 }
 
 function passwordBuffer(value) {
@@ -118,11 +139,15 @@ function parseProfiles(rows) {
         profile.passwordEncrypted = row.passwordEncrypted;
       }
       if (row.roots === undefined) {
-        profile.roots = buildRoots(normalizeDirectories([row.directory]), undefined, profile.id);
+        const [directory] = normalizeDirectories([row.directory]);
+        profile.roots = [{ id: profile.id, path: directory }];
       } else {
         const directories = normalizeDirectories(row.roots.map((root) => root.path));
         if (directories.length !== row.roots.length) throw new Error();
-        profile.roots = row.roots.map((root, index) => ({ id: root.id, path: directories[index] }));
+        profile.roots = row.roots.map((root, index) => {
+          if (root.writable !== undefined && typeof root.writable !== 'boolean') throw new Error();
+          return { id: root.id, path: directories[index], ...(root.writable ? { writable: true } : {}) };
+        });
       }
       for (const root of profile.roots) {
         if (typeof root.id !== 'string' || !idPattern.test(root.id) || mountIds.has(root.id)) throw new Error();
@@ -469,17 +494,45 @@ function stopSession(session) {
   return session.stopping;
 }
 
-function requestEndpoint(endpoint, method, headers) {
+function requestEndpoint(endpoint, method, headers, body) {
+  const route = typeof endpoint === 'string' ? endpoint.split('?')[0] : '';
+  const textRoute = textRoutes.has(route);
+  const binaryWrite = route === fileReplaceRoute || route === fileUploadRoute;
+  const manage = fileManageRoutes.has(route);
+  const writeRequest = method === 'POST' && (textRoute || binaryWrite);
+  const manageRequest = method === 'POST' && manage;
+  const readRequest = !manage && ((method === 'GET' && !binaryWrite) ||
+    (method === 'HEAD' && !textRoute && !fileEditRoutes.has(route)));
   if (typeof endpoint !== 'string' || !endpoint.startsWith('/v1/') || /[#\\\u0000-\u0020]/.test(endpoint) ||
-      !agentPaths.has(endpoint.split('?')[0]) || !['GET', 'HEAD'].includes(method)) {
+      !agentPaths.has(route) || (!writeRequest && !readRequest && !manageRequest)) {
     throw invalid('远程文档请求无效');
   }
+  if (writeRequest && binaryWrite) {
+    const size = headers?.['content-length'];
+    if (!(body instanceof Readable) || typeof size !== 'string' || !/^\d+$/.test(size) || !Number.isSafeInteger(Number(size))) {
+      throw invalid('远程文件上传需要有效的内容大小');
+    }
+    if (route === fileReplaceRoute && Number(size) > maxRemoteFileBytes) {
+      throw remoteError('REMOTE_FILE_TOO_LARGE', '远程文件超过 256 MiB 上限', 413);
+    }
+    return { 'content-type': 'application/octet-stream', 'content-length': size };
+  }
+  if (writeRequest) {
+    if (!Buffer.isBuffer(body) || !body.length) throw invalid('远程 Markdown 请求需要 JSON 内容');
+    if (body.length > maxSourceBytes * 6 + 1024) throw remoteError('REMOTE_MARKDOWN_TOO_LARGE', 'Markdown 文件过大', 413);
+    return { 'content-type': 'application/json', 'content-length': String(body.length) };
+  }
+  if (body !== undefined) throw invalid('远程文档请求无效');
+  if (textRoute || manage || route === archiveRoute || route === '/v1/file-version') return {};
   return Object.fromEntries(Object.entries(headers ?? {}).flatMap(([name, value]) =>
     typeof value === 'string' && requestHeaders.has(name.toLowerCase()) ? [[name.toLowerCase(), value]] : []));
 }
 
-async function requestAgent(session, endpoint, { method = 'GET', headers, signal, timeout = 60_000 } = {}, root) {
-  const forwarded = requestEndpoint(endpoint, method, headers);
+async function requestAgent(session, endpoint, { method = 'GET', headers, body, signal, timeout = 60_000, transfer = false } = {}, root) {
+  const forwarded = requestEndpoint(endpoint, method, headers, body);
+  if (transfer && !transferRoutes.has(endpoint.split('?')[0])) {
+    throw invalid('此请求不支持持续文件传输');
+  }
   if (root) {
     const queryAt = endpoint.indexOf('?');
     const parameters = new URLSearchParams(queryAt === -1 ? '' : endpoint.slice(queryAt + 1));
@@ -488,7 +541,7 @@ async function requestAgent(session, endpoint, { method = 'GET', headers, signal
   }
   if (!Number.isInteger(timeout) || timeout < 1 || timeout > 300_000) throw invalid('远程请求超时值无效');
   signal?.throwIfAborted();
-  const deadline = AbortSignal.timeout(timeout);
+  const deadline = AbortSignal.timeout(transfer ? 15_000 : timeout);
   const combined = signal ? AbortSignal.any([signal, deadline]) : deadline;
   const timedOut = () => remoteError('REMOTE_TIMEOUT', '远程节点响应超时', 504);
   const unavailable = () => remoteError('REMOTE_UNAVAILABLE', '远程节点连接已中断', 502);
@@ -535,16 +588,23 @@ async function requestAgent(session, endpoint, { method = 'GET', headers, signal
     socket.on('error', () => {});
     try {
       const request = httpRequest({
-        host: '127.0.0.1', port: session.port, path: endpoint, method, signal: combined,
+        host: '127.0.0.1', port: session.port, path: endpoint, method, signal: transfer ? signal : combined,
         headers: { ...forwarded, authorization: 'Bearer ' + session.token, connection: 'close' },
         createConnection: () => socket,
       }, resolve);
-      request.once('error', () => reject(signal?.aborted ? signal.reason : deadline.aborted ? timedOut() : unavailable()));
+      request.once('error', () => reject(signal?.aborted ? signal.reason : !transfer && deadline.aborted ? timedOut() : unavailable()));
       request.once('close', () => {
         release();
         socket.destroy();
       });
-      request.end();
+      if (body instanceof Readable) {
+        const fail = (error) => request.destroy(error);
+        body.once('error', fail);
+        request.once('close', () => body.removeListener('error', fail));
+        body.pipe(request);
+      } else {
+        request.end(body);
+      }
     } catch {
       release();
       socket.destroy();
@@ -572,6 +632,10 @@ async function verifyAgent(session, signal) {
   if (info.multiRoot !== true) {
     throw remoteError('REMOTE_AGENT_LEGACY', '当前随附的远程节点程序只支持单目录，请更新便携包', 503);
   }
+  session.markdownWrite = info.markdownWrite === true;
+  session.fileWrite = info.fileWrite === true;
+  session.fileUpload = info.fileUpload === true;
+  session.fileManage = info.fileManage === true;
 }
 
 async function startAgent(session, roots, binaryDirectories, signal) {
@@ -711,12 +775,23 @@ export async function createRemoteRegistry({
     },
 
     mounts() {
-      return [...profiles.values()].flatMap((profile) => profile.roots.map((root) => ({
-        id: root.id,
-        name: profile.roots.length === 1 ? profile.name : profile.name + ' · ' + root.path,
-        host: profile.host,
-        online: isOnline(profile.id),
-      })));
+      return [...profiles.values()].flatMap((profile) => {
+        const online = isOnline(profile.id);
+        const fileWrite = online && sessions.get(profile.id).fileWrite;
+        const fileUpload = online && sessions.get(profile.id).fileUpload;
+        const fileManage = online && sessions.get(profile.id).fileManage;
+        const markdownWrite = online && sessions.get(profile.id).markdownWrite;
+        return profile.roots.map((root) => ({
+          id: root.id,
+          name: profile.roots.length === 1 ? profile.name : profile.name + ' · ' + root.path,
+          host: profile.host,
+          online,
+          ...(fileWrite ? { fileWrite: true } : {}),
+          ...(fileUpload ? { fileUpload: true } : {}),
+          ...(fileManage ? { fileManage: true } : {}),
+          ...((fileWrite || markdownWrite || fileManage) && root.writable ? { writable: true } : {}),
+        }));
+      });
     },
 
     terminalInfo(id) {
@@ -793,7 +868,7 @@ export async function createRemoteRegistry({
         const sameAccount = prior && hostIdentity(prior) === hostIdentity(profile) && prior.username === profile.username;
         const account = sameAccount ? prior : undefined;
         const paths = directories ?? prior?.roots.map((root) => root.path) ?? [];
-        const roots = buildRoots(paths, account?.roots, prior ? undefined : profile.id);
+        const roots = buildRoots(paths, account?.roots, prior ? undefined : profile.id, source.writableDirectories);
         const typed = source.password;
         const password = await connectionPassword(typed, account);
         const session = createConnection(profile.id);
@@ -835,12 +910,12 @@ export async function createRemoteRegistry({
       });
     },
 
-    async setDirectories(id, directories) {
+    async setDirectories(id, directories, writableDirectories) {
       const paths = normalizeDirectories(directories);
       return mutate(async () => {
         const profile = known(id);
-        const roots = buildRoots(paths, profile.roots);
-        if (profile.roots.length === roots.length && roots.every((root, index) => root.id === profile.roots[index].id)) return;
+        const roots = buildRoots(paths, profile.roots, undefined, writableDirectories);
+        if (isDeepStrictEqual(profile.roots, roots)) return;
         const next = new Map(profiles).set(id, { ...profile, roots });
         const session = isOnline(id) ? sessions.get(id) : undefined;
         if (session) await updateAgentRoots(session, roots);
@@ -931,6 +1006,17 @@ export async function createRemoteRegistry({
       if (!profile) throw remoteError('REMOTE_NOT_FOUND', '找不到远程文档库', 404);
       const session = sessions.get(profile.id);
       if (!session || session.ended) throw remoteError('REMOTE_OFFLINE', '远程文档库未连接', 503);
+      const route = typeof endpoint === 'string' ? endpoint.split('?')[0] : '';
+      const readingArchive = route === archiveRoute;
+      const managing = fileManageRoutes.has(route);
+      if (readingArchive || managing || route === markdownRoute || fileEditRoutes.has(route)) {
+        if (!readingArchive && !profile.roots.find((root) => root.id === id).writable) {
+          throw remoteError('REMOTE_FILE_READ_ONLY', '此远程目录未开启编辑', 403);
+        }
+        const supported = readingArchive || managing ? session.fileManage : route === markdownRoute ? session.markdownWrite :
+          route === fileUploadRoute ? session.fileUpload : session.fileWrite;
+        if (!supported) throw remoteError('REMOTE_FILE_UNSUPPORTED', '请更新管理端后重新连接远程节点', 503);
+      }
       return requestAgent(session, endpoint, options, id);
     },
 
