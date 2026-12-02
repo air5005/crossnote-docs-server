@@ -18,9 +18,11 @@ import (
 
 func TestReadOnlySource(t *testing.T) {
 	dir := t.TempDir()
+	const diagram = `<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12"><circle cx="6" cy="6" r="5"/></svg>`
 	for name, text := range map[string]string{
 		"Notes/readme.MD": "example", "Notes/budget.XLSX": "data", "Notes/plain.txt": "ignore", "Notes/chart.PNG": "png",
-		".private/note.md": "hidden", "node_modules/note.md": "hidden",
+		"Notes/chart-vector.SVG": diagram,
+		".private/note.md":       "hidden", "node_modules/note.md": "hidden",
 	} {
 		path := filepath.Join(dir, name)
 		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
@@ -92,9 +94,13 @@ func TestReadOnlySource(t *testing.T) {
 	if response.Header.Get("Content-Type") != "image/png" {
 		t.Fatal("PNG attachment MIME is missing")
 	}
+	response = request("GET", "/v1/file?path=Notes/chart-vector.SVG", "sample-token", "", 200)
+	if body, err := io.ReadAll(response.Body); err != nil || string(body) != diagram || response.Header.Get("Content-Type") != "image/svg+xml" {
+		t.Fatalf("invalid SVG attachment: MIME %q, body %q, error %v", response.Header.Get("Content-Type"), body, err)
+	}
 	response = request("GET", "/v1/search?q=chart", "sample-token", "", 200)
 	if err := json.NewDecoder(response.Body).Decode(&listing); err != nil || len(listing.Entries) != 0 {
-		t.Fatalf("raster attachments must not be indexed: %#v, %v", listing, err)
+		t.Fatalf("image attachments must not be indexed: %#v, %v", listing, err)
 	}
 	outside := filepath.Join(t.TempDir(), "outside.md")
 	if err := os.WriteFile(outside, []byte("outside"), 0600); err != nil {

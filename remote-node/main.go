@@ -61,6 +61,7 @@ var imageTypes = map[string]string{
 	".avif": "image/avif",
 	".bmp":  "image/bmp",
 	".ico":  "image/x-icon",
+	".svg":  "image/svg+xml",
 }
 
 func visibleName(name string) bool {

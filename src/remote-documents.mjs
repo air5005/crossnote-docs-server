@@ -9,7 +9,7 @@ const imageSize = 16 * 1024 * 1024;
 const imageTypes = new Map([
   ['.png', 'image/png'], ['.jpg', 'image/jpeg'], ['.jpeg', 'image/jpeg'],
   ['.gif', 'image/gif'], ['.webp', 'image/webp'], ['.avif', 'image/avif'],
-  ['.bmp', 'image/bmp'], ['.ico', 'image/x-icon'],
+  ['.bmp', 'image/bmp'], ['.ico', 'image/x-icon'], ['.svg', 'image/svg+xml'],
 ]);
 const gatewayErrors = new Map([
   [400, '文件路径或搜索条件无效'], [403, '远端节点无法读取此路径'],
@@ -17,6 +17,7 @@ const gatewayErrors = new Map([
   [503, '远端节点暂时不可用'],
 ]);
 const previewPolicy = "default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
+const svgPolicy = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'";
 
 function validPath(value, allowEmpty = false) {
   if (value === '' && allowEmpty) return true;
@@ -262,6 +263,7 @@ export async function serveRemoteDocument(request, response, mount, pathname, re
     return;
   }
   const headers = { 'Content-Type': contentType, 'Cache-Control': 'no-store' };
+  if (contentType === 'image/svg+xml') headers['Content-Security-Policy'] = svgPolicy;
   for (const name of ['content-length', 'content-range', 'accept-ranges']) {
     if (incoming.headers[name]) headers[name] = incoming.headers[name];
   }

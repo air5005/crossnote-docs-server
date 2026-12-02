@@ -93,8 +93,11 @@ test('mounts read-only remote files alongside local files and tolerates disconne
   const markdown = [
     '# Guide', '### 章节 A', '[定位](#章节-a)',
     '[链接](../manual.pdf#page=2)', '![配图](../image.png)',
+    '![调度图](<../assets/调度 图.SVG>)',
     '<script>alert(1)</script>', '![外站](https://example.com/track.png)',
   ].join('\n\n');
+  const svgPath = 'assets/调度 图.SVG';
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="30"><rect width="40" height="30" style="fill:green"/></svg>';
   const entries = [
     { path: 'nested/guide.md', name: 'guide.md', type: 'markdown', absolutePath: '/private/guide.md' },
     { path: 'manual.pdf', name: 'manual.pdf', type: 'pdf' },
@@ -114,6 +117,8 @@ test('mounts read-only remote files alongside local files and tolerates disconne
       res.writeHead(200, { 'Content-Length': 16 * 1024 * 1024 + 1 }).end();
     } else if (file === 'image.png') {
       res.writeHead(200, { 'Content-Type': 'text/html', 'Content-Length': 3 }).end('png');
+    } else if (file === svgPath) {
+      res.writeHead(200, { 'Content-Type': 'image/svg+xml', 'Content-Length': Buffer.byteLength(svg) }).end(svg);
     } else {
       res.writeHead(404).end();
     }
@@ -155,11 +160,19 @@ test('mounts read-only remote files alongside local files and tolerates disconne
   assert.match(html, /id="章节-a"/);
   assert.match(html, /data-document-path="manual\.pdf"/);
   assert.match(html, /\/api\/remote-image\?root=remote%3Aone&amp;path=image\.png/);
+  const svgURL = '/api/remote-image?' + new URLSearchParams({ ...remote, path: svgPath });
+  assert.ok(html.includes('src="' + svgURL.replace('&', '&amp;') + '"'), 'SVG should resolve relative to the Markdown file');
   assert.doesNotMatch(html, /<script>|src="https:\/\/example/);
 
   const image = await get('/api/remote-image', { ...remote, path: 'image.png' });
   assert.equal(image.headers.get('content-type'), 'image/png');
   assert.equal(await image.text(), 'png');
+  const diagram = await fetch(new URL(svgURL, origin));
+  assert.equal(diagram.status, 200);
+  assert.equal(diagram.headers.get('content-type'), 'image/svg+xml');
+  assert.equal(diagram.headers.get('x-content-type-options'), 'nosniff');
+  assert.match(diagram.headers.get('content-security-policy'), /^sandbox;.*default-src 'none'/);
+  assert.equal(await diagram.text(), svg);
   assert.equal((await get('/api/remote-image', { ...remote, path: 'site.html' })).status, 404);
   const pdf = await get('/view/pdf', { ...remote, path: 'manual.pdf' }, { headers: { Range: 'bytes=0-3' } });
   assert.equal(pdf.status, 206);
