@@ -402,7 +402,12 @@ function addRemoteActions(entry, button, heading, actions) {
     items[0].focus({ preventScroll: true });
   };
   trigger.addEventListener('click', openMenu);
-  heading.addEventListener('contextmenu', event => openMenu(event, true));
+  heading.addEventListener('contextmenu', event => event.preventDefault());
+  heading.addEventListener('pointerup', (event) => {
+    // Opening before the button is released can trigger the popover's light dismissal.
+    const macControlClick = event.button === 0 && event.ctrlKey && navigator.platform.startsWith('Mac');
+    if (event.button === 2 || macControlClick) openMenu(event, true);
+  });
   button.addEventListener('keydown', (event) => {
     if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) openMenu(event);
   });

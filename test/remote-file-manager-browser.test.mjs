@@ -162,7 +162,7 @@ test('manages remote files and folders with drag and drop and row actions', { ti
   await page.click('.tree-row[title="readme.txt"]');
   await page.waitForSelector('#document-name', { visible: true });
   await page.click('.tree-row[title="readme.txt"] + .tree-more');
-  await page.click('#tree-menu .tree-rename');
+  await (await page.waitForSelector('#tree-menu .tree-rename', { visible: true })).click();
   await page.waitForSelector('#rename-input', { visible: true });
   assert.equal(await page.$eval('#rename-input', input => input.value), 'readme.txt');
   await page.$eval('#rename-input', input => { input.value = 'existing.txt'; input.dispatchEvent(new Event('input')); });
@@ -175,8 +175,14 @@ test('manages remote files and folders with drag and drop and row actions', { ti
   await page.waitForFunction(() => new URL(document.querySelector('.document-pane:not([hidden]) iframe').src).searchParams.get('path') === 'work/改名.txt');
   await page.waitForSelector('.tree-row[title="改名.txt"]');
 
+  // Some platforms emit contextmenu while the secondary button is still down.
+  const browserMenuPrevented = await page.$eval('.tree-row[title="work"]', row => !row.dispatchEvent(
+    new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, buttons: 2 }),
+  ));
+  assert.equal(browserMenuPrevented, true);
+  assert.equal(await page.$('#tree-menu:popover-open'), null);
   await page.click('.tree-row[title="work"]', { button: 'right' });
-  await page.click('#tree-menu .tree-rename');
+  await (await page.waitForSelector('#tree-menu .tree-rename', { visible: true })).click();
   await page.$eval('#rename-input', input => { input.value = '更名目录'; input.dispatchEvent(new Event('input')); });
   await page.click('#rename-submit');
   await page.waitForSelector('.tree-row[title="更名目录"][aria-expanded="true"]');
@@ -188,7 +194,7 @@ test('manages remote files and folders with drag and drop and row actions', { ti
   await editor.type('unsaved ');
   const before = mutations.length;
   await page.click('.tree-row[title="更名目录"] + .tree-more');
-  await page.click('#tree-menu .tree-rename');
+  await (await page.waitForSelector('#tree-menu .tree-rename', { visible: true })).click();
   await page.$eval('#rename-input', input => { input.value = '试图更名'; input.dispatchEvent(new Event('input')); });
   await page.click('#rename-submit');
   await page.waitForFunction(() => document.querySelector('#rename-status').textContent.includes('请先保存'));
@@ -201,7 +207,7 @@ test('manages remote files and folders with drag and drop and row actions', { ti
   await page.click('#refresh-folders');
   await page.waitForSelector('.tree-row[title="更名目录"] + .tree-more');
   await page.click('.tree-row[title="更名目录"] + .tree-more');
-  assert.ok(await page.$('#tree-menu .tree-download'));
+  assert.ok(await page.waitForSelector('#tree-menu .tree-download', { visible: true }));
   assert.equal(await page.$('#tree-menu .tree-upload'), null);
   assert.equal(await page.$('#tree-menu .tree-rename'), null);
 });

@@ -65,7 +65,7 @@ test('downloads from the remote tree, uploads files to the selected folder and c
   const page = await browser.newPage();
   page.setDefaultTimeout(8_000);
   await page.goto('http://127.0.0.1:' + server.address().port);
-  await page.click('.tree-root');
+  await (await page.waitForSelector('.tree-root', { visible: true })).click();
   await page.waitForSelector('.tree-row[title="folder"]');
   assert.equal(await page.$('.tree-upload'), null);
   await page.click('.tree-row[title="folder"]');
